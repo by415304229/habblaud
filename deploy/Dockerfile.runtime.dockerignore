@@ -1,0 +1,10 @@
+# 给 Dockerfile.runtime 用的构建上下文：只要这三样（BuildKit 优先读 Dockerfile 旁边的这个文件，
+# 所以就算在完整的仓库目录里构建，根目录那份排除 dist/ 的 .dockerignore 也不碍事）。
+*
+!package.json
+!dist/
+!deploy/
+# deploy/ 里有密钥的东西不进上下文
+deploy/.env
+deploy/generated
+deploy/.secrets

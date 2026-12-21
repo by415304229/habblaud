@@ -1,0 +1,26 @@
+# 只装编译产物的运行时镜像：不装依赖、不编译。给小内存的服务器用——在那上面跑 npm ci + npm run build
+# 可能把同机的别的容器挤垮。产物在开发机上做好：
+#
+#   npm run build && bash deploy/pack-prebuilt.sh                       # 开发机：打一个预编译包
+#   bash deploy/install-server.sh --prebuilt                            # 服务器：用这个文件构建
+#
+# 内容和仓库自带的 Dockerfile 的第二段（运行时）一样：服务器没有运行时依赖，有 dist/ 和 package.json 就够。
+# 构建上下文里只会有 package.json、dist/ 和 deploy/（见旁边的 Dockerfile.runtime.dockerignore）。
+ARG NODE_IMAGE=node:24-alpine
+FROM ${NODE_IMAGE}
+ENV NODE_ENV=production \
+    HABBLAUD_HOST=0.0.0.0 \
+    HABBLAUD_PORT=4747 \
+    HABBLAUD_IN_DOCKER=1 \
+    HABBLAUD_DATA_DIR=/data
+WORKDIR /app
+COPY package.json ./package.json
+COPY dist ./dist
+# 状态（小人名字、统计、时间线）都在 /data；挂上卷后第一次由 node 用户写入
+RUN mkdir -p /data && chown node:node /data
+USER node
+EXPOSE 4747 4748
+VOLUME ["/data"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:4747/api/health',{signal:AbortSignal.timeout(4000)}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+CMD ["node", "dist/server/index.js"]

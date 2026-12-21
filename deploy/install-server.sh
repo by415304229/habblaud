@@ -10,7 +10,12 @@
 # 之后剩下的是 1Panel 里点几下，见 deploy/README.md。
 #
 # 选项：--domain <域名>  --user <页面登录名>  --token <上报密钥>  --password <页面登录密码>
-#       --npm-registry <npm 源>  --uninstall（停掉并删除容器；数据卷和 deploy/.env 保留）
+#       --prebuilt        用现成的 dist/ 构建镜像，不在服务器上装依赖和编译（小内存的服务器、连不上 GitHub 的服务器用这个；
+#                         包由 deploy/pack-prebuilt.sh 在开发机上打好）
+#       --node-image <镜像> 基底镜像。不给的话：服务器上已经有够新的 node 镜像（22.12 以上）就用现成的，没有才用 node:24-alpine
+#       --npm-registry <npm 源>（只在从源码构建时用）
+#       --uninstall（停掉并删除容器；数据卷和 deploy/.env 保留）
+# 这几项也可以用环境变量给：OFFICE_DOMAIN、OFFICE_USER、OFFICE_TOKEN、OFFICE_PASSWORD（放后台跑时不用把密钥写进命令行）。
 set -euo pipefail
 
 DEPLOY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -25,11 +30,13 @@ NETWORK="habblaud-office_default"
 MAIN_PORT=4747
 REMOTE_PORT=4748
 
-DOMAIN="office.by1994.top"
-LOGIN_USER="admin"
-TOKEN=""
-PASSWORD=""
+DOMAIN="${OFFICE_DOMAIN:-office.by1994.top}"
+LOGIN_USER="${OFFICE_USER:-admin}"
+TOKEN="${OFFICE_TOKEN:-}"
+PASSWORD="${OFFICE_PASSWORD:-}"
 NPM_REGISTRY="https://registry.npmmirror.com" # 服务器在国内；在别处部署用 --npm-registry 换
+PREBUILT=0
+NODE_IMAGE=""
 UNINSTALL=0
 
 say() { printf '\033[1;32m[office]\033[0m %s\n' "$*"; }
@@ -41,9 +48,11 @@ while [ $# -gt 0 ]; do
     --user) LOGIN_USER="$2"; shift 2 ;;
     --token) TOKEN="$2"; shift 2 ;;
     --password) PASSWORD="$2"; shift 2 ;;
+    --prebuilt) PREBUILT=1; shift ;;
+    --node-image) NODE_IMAGE="$2"; shift 2 ;;
     --npm-registry) NPM_REGISTRY="$2"; shift 2 ;;
     --uninstall) UNINSTALL=1; shift ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
     *) die "不认识的选项：$1（--help 看用法）" ;;
   esac
 done
@@ -102,7 +111,6 @@ chmod 700 "$SECRETS_DIR"
 
 say "写 $ENV_FILE"
 umask 077
-env_default NPM_REGISTRY "$NPM_REGISTRY"
 env_default OFFICE_DOMAIN "$DOMAIN"
 env_default OFFICE_USER "$LOGIN_USER"
 [ -n "$TOKEN" ] && env_set OFFICE_TOKEN "$TOKEN"
@@ -121,9 +129,34 @@ case "$OFFICE_PASSWORD" in *[!A-Za-z0-9_-]*|'') die "页面密码只能用字母
 
 # ---------------------------------------------------------------- 2. 镜像
 
-say "构建镜像（第一次要装依赖和编译，几分钟；npm 源：$(env_get NPM_REGISTRY)）"
-# 这一步不走 compose：compose 文件里有几个变量（密码哈希）要等镜像建好才算得出来
-docker build -f "$DEPLOY/Dockerfile" --build-arg "NPM_REGISTRY=$(env_get NPM_REGISTRY)" -t "$IMAGE" "$REPO"
+[ "$PREBUILT" = 1 ] || env_default NPM_REGISTRY "$NPM_REGISTRY"
+
+# 基底镜像：给了就用给的；服务器上已经有够新的 node 镜像（22.12 以上）就用现成的，不用往外拉；都没有才用 node:24-alpine
+node_is_new_enough() {
+  local v
+  v="$(docker run --rm --entrypoint node "$1" -v 2>/dev/null | tr -d 'v\r' || true)"
+  [[ "$v" =~ ^([0-9]+)\.([0-9]+) ]] || return 1
+  [ "${BASH_REMATCH[1]}" -gt 22 ] || { [ "${BASH_REMATCH[1]}" -eq 22 ] && [ "${BASH_REMATCH[2]}" -ge 12 ]; }
+}
+if [ -z "$NODE_IMAGE" ]; then
+  CANDIDATES="$(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '(^|/)node:2[2-9]([.-]|$)' | sort -Vr || true)"
+  for cand in $CANDIDATES; do
+    if node_is_new_enough "$cand"; then NODE_IMAGE="$cand"; break; fi
+  done
+  [ -n "$NODE_IMAGE" ] || NODE_IMAGE="node:24-alpine"
+fi
+
+if [ "$PREBUILT" = 1 ]; then
+  [ -f "$REPO/dist/server/index.js" ] || die "这是预编译模式，但 $REPO/dist/server/index.js 不在。要么先用 deploy/pack-prebuilt.sh 打包再传上来，要么不带 --prebuilt 从源码构建。"
+  env_set OFFICE_DOCKERFILE "deploy/Dockerfile.runtime"
+  say "用预编译产物构建镜像（基底 $NODE_IMAGE；不装依赖、不编译）"
+  docker build -f "$DEPLOY/Dockerfile.runtime" --build-arg "NODE_IMAGE=$NODE_IMAGE" -t "$IMAGE" "$REPO"
+else
+  env_set OFFICE_DOCKERFILE "deploy/Dockerfile"
+  say "从源码构建镜像（要装依赖和编译，几分钟；基底 $NODE_IMAGE，npm 源 $(env_get NPM_REGISTRY)）"
+  # 这一步不走 compose：compose 文件里有几个变量（密码哈希）要等镜像建好才算得出来
+  docker build -f "$DEPLOY/Dockerfile" --build-arg "NODE_IMAGE=$NODE_IMAGE" --build-arg "NPM_REGISTRY=$(env_get NPM_REGISTRY)" -t "$IMAGE" "$REPO"
+fi
 
 if [ -z "$(env_get OFFICE_PASSWORD_HASH)" ]; then
   say "算页面密码的哈希（和 habblaud 自己的 remote:setup 同一种 scrypt）"

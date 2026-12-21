@@ -14,12 +14,29 @@
 
 ## 一、服务器上（一次性）
 
-先确认域名 `office.by1994.top` 解析到了这台服务器、安全组放行了 80 和 443。然后在服务器上（SSH，或 1Panel 的终端）：
+先确认域名 `office.by1994.top` 解析到了这台服务器、安全组放行了 80 和 443。装法有两种，看服务器的情况：
+
+**A. 预编译包（默认；服务器内存小，或者连不上 GitHub 时用这个）**
+
+编译在一台开发机上做，服务器只拷贝产物，不装依赖、不编译：
+
+```bash
+# 开发机上（仓库目录里）
+npm install && npm run build
+bash deploy/pack-prebuilt.sh            # → habblaud-office-prebuilt.tgz，里面没有任何密钥
+
+# 把包传到服务器（Workbench 的 upload、scp、1Panel 的文件管理都行），然后在服务器上：
+mkdir -p /opt/habblaud-office && tar -xzf habblaud-office-prebuilt.tgz -C /opt/habblaud-office
+sudo bash /opt/habblaud-office/deploy/install-server.sh --prebuilt
+```
+
+基底镜像优先用服务器上已有的 node 镜像（22.12 以上），一个都没有才拉 `node:24-alpine`。
+
+**B. 从源码构建**（服务器能访问 GitHub、内存有余量时）
 
 ```bash
 git clone -b office https://github.com/by415304229/habblaud.git /opt/habblaud-office
-cd /opt/habblaud-office
-sudo bash deploy/install-server.sh
+cd /opt/habblaud-office && sudo bash deploy/install-server.sh
 ```
 
 `install-server.sh` 会生成上报密钥和页面登录密码（已有的 `deploy/.env` 里的不会动）、构建镜像、启动容器、
@@ -28,7 +45,15 @@ sudo bash deploy/install-server.sh
 - 两个端口只监听服务器的 `127.0.0.1`（4747 给代理转过来的上报，4748 给代理转过来的页面），外面碰不到。
 - 登录密码明文只留在服务器上的 `deploy/.secrets/office-login.txt`（权限 600）和终端输出里；容器拿到的是哈希。
 - 上报密钥在服务器上的 `deploy/.env`（权限 600）里，**每台设备装上报器时要用它**。
-- 第一次构建要从 npm 装依赖，默认走国内镜像（`--npm-registry` 可换）；基底镜像是 `node:24-alpine`。
+- 想自己定密钥和密码（比如各台设备已经配好了，不想换）：用环境变量传，不出现在命令行和进程列表里——
+
+  ```bash
+  printf 'OFFICE_TOKEN=<密钥>\nOFFICE_PASSWORD=<密码>\n' > /run/office.env && chmod 600 /run/office.env
+  ( set -a; . /run/office.env; set +a; sudo -E bash deploy/install-server.sh --prebuilt ); rm -f /run/office.env
+  ```
+
+- 密钥泄露了要换：换掉 `deploy/.env` 里的 `OFFICE_TOKEN` 再跑一次安装脚本（或者照上面用环境变量传新的），
+  1Panel 里贴的 `proxy-locations.conf` 跟着换成新生成的，然后每台设备 `node local/reporter.mjs --install --token <新密钥>`。
 
 ## 二、1Panel 里建站（一次性）
 
@@ -59,11 +84,17 @@ node habblaud/local/reporter.mjs --status     # 装了没、在不在跑、往�
 ## 更新
 
 ```bash
-cd /opt/habblaud-office && git pull && sudo bash deploy/install-server.sh      # 服务器
-cd habblaud && git pull && node local/reporter.mjs --install                    # 设备（--install 会重启上报器）
+# 服务器，预编译路线：开发机上 npm run build && bash deploy/pack-prebuilt.sh，传包，然后
+cd /opt/habblaud-office && tar -xzf habblaud-office-prebuilt.tgz -C . && sudo bash deploy/install-server.sh --prebuilt
+# 服务器，源码路线：
+cd /opt/habblaud-office && git pull && sudo bash deploy/install-server.sh
+
+# 每台设备（--install 会重启上报器）
+cd habblaud && git pull && node local/reporter.mjs --install
 ```
 
-设备上更新上报器之前先 `--status` 确认配置还在；升级 habblaud 上游见 `local/README.md` 最后一节。
+数据（小人名字、统计、时间线）在数据卷里，更新和卸载都不会动它。设备上更新上报器之前先 `--status` 确认配置还在；
+升级 habblaud 上游见 `local/README.md` 最后一节。
 
 ## 排错
 
@@ -78,10 +109,12 @@ cd habblaud && git pull && node local/reporter.mjs --install                    
 
 ## 写这套东西时验证到哪一步
 
-在本机（没有 Docker）用同样的环境变量起了一个 habblaud，前面放了一个按同样规则写的模拟代理，走通了：
-无密钥 403、错密钥 403、对密钥 200；页面没登录 401、跳登录、错密码被拒、伪造 cookie 被拒；登录后能开终端；
-真实的上报器隔着代理把这台电脑的会话报了上去。密码哈希那一步用 habblaud 自己的校验代码验过。
+**在服务器上真跑过的**（阿里云，Ubuntu，1Panel）：预编译路线 A 全程——传包、`install-server.sh --prebuilt` 选了本机已有的
+`node:22.22.0-slim` 做基底（没往外拉任何镜像）、容器起来（占 24MB 内存）、脚本自检三项全过、两个端口只在 `127.0.0.1` 上。
+用环境变量传密钥和密码、事后换密钥重跑，也都走过。
 
-**没验证过的**：Docker 镜像的实际构建（`deploy/Dockerfile`）、1Panel / OpenResty 的真实环境（配置文件在 1Panel 里具体
-从哪个入口贴、OpenResty 是不是 host 网络——是的话 `127.0.0.1:4748` 才通），以及服务器上 docker 网关地址的自动识别。
-第一次部署时如果哪一步对不上，以 `docker logs habblaud-office` 和 1Panel 的 OpenResty 错误日志为准。
+**在本机模拟过的**（没有 Docker）：同样的环境变量起 habblaud，前面放一个按同样规则写的模拟代理——无密钥 403、错密钥 403、对密钥 200；页面没登录 401、跳登录、错密码被拒、伪造 cookie 被拒；登录后能开终端；真实的上报器隔着代理把会话报了上去。
+密码哈希那一步用 habblaud 自己的校验代码验过。
+
+**没验证过的**：从源码构建的路线 B（服务器连不上 GitHub，没法试）；OpenResty 不是 host 网络时 `127.0.0.1:4748` 通不通
+（这台是 host 网络）。哪一步对不上，以 `docker logs habblaud-office` 和 1Panel 的 OpenResty 错误日志为准。

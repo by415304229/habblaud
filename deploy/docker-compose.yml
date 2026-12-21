@@ -11,7 +11,8 @@ services:
   habblaud:
     build:
       context: ..
-      dockerfile: deploy/Dockerfile
+      # install-server.sh --prebuilt 会把它设成 deploy/Dockerfile.runtime（只用编译好的 dist/，不编译）
+      dockerfile: ${OFFICE_DOCKERFILE:-deploy/Dockerfile}
       args:
         NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org}
     image: habblaud-office:local
