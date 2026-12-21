@@ -8,3 +8,7 @@ scripts/assets/.cache/
 
 # Configurações locais do Claude Code e caches de geração
 .claude/
+
+# 服务器部署时在本机生成的东西（deploy/.env 里有密钥，已被上面的 .env 规则忽略）
+deploy/generated/
+deploy/.secrets/

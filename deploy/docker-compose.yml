@@ -1,0 +1,53 @@
+# 办公室服务器（多台设备汇到一间办公室）。
+# 平时不用直接跑这个文件：deploy/install-server.sh 会写好 deploy/.env 再调用它。
+#
+#   4747  habblaud 的主端口，只发布在服务器的 127.0.0.1 上：给同机反向代理转过来的上报器请求
+#         （/api/external/events、/api/external/transcript，代理校验密钥、把 Host 改写成 127.0.0.1:4747）
+#   4748  带登录的远程端口，同样只发布在 127.0.0.1 上：给同机反向代理转过来的页面请求
+# 两个端口都不对外。外面只看得到反向代理（1Panel 的 OpenResty，HTTPS 在那里终止）。
+name: habblaud-office
+
+services:
+  habblaud:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org}
+    image: habblaud-office:local
+    container_name: habblaud-office
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4747:4747"
+      - "127.0.0.1:4748:4748"
+    environment:
+      HABBLAUD_LANG: ${HABBLAUD_LANG:-en}
+      # 页面走域名访问时必须列出来（habblaud 防域名重绑定）
+      HABBLAUD_ALLOWED_HOSTS: ${OFFICE_DOMAIN:?set OFFICE_DOMAIN in deploy/.env}
+      # 远程端口的登录（server/http/remote.ts）。密码只存哈希；HTTPS 由反向代理负责，所以这一段是明文 HTTP
+      HABBLAUD_REMOTE_USER: ${OFFICE_USER:?set OFFICE_USER in deploy/.env}
+      HABBLAUD_REMOTE_PASSWORD_HASH: ${OFFICE_PASSWORD_HASH:?set OFFICE_PASSWORD_HASH in deploy/.env}
+      HABBLAUD_REMOTE_INSECURE_HTTP: "1"
+      # 反向代理的地址：它的 X-Forwarded-For / X-Forwarded-Proto 才算数（登录限速用真实客户地址，cookie 带 Secure）
+      HABBLAUD_REMOTE_TRUST_PROXY: ${OFFICE_PROXY_IP:-127.0.0.1}
+      # 登录后能做什么。这里只有外部 Agent（ZCode / dsh…），需要的只有「看终端」
+      HABBLAUD_REMOTE_ALLOW: terminal
+      # 接受各台设备上报的事件和对话
+      HABBLAUD_EXTERNAL: "1"
+      # 服务器在国内：关掉去 GitHub 查新版本和 Habblaud World（本来也要建了账号才会联网）
+      HABBLAUD_UPDATE_CHECK: "0"
+      HABBLAUD_WORLD: "0"
+    volumes:
+      - office-data:/data
+    # 加固：文件系统只读（/data 和 /tmp 除外），去掉全部 capabilities
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    init: true
+
+volumes:
+  office-data:
