@@ -1,9 +1,13 @@
 // Fonte dos agentes externos: eventos -> conta da ferramenta, personagem, atividades, status e saída.
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AccountsService } from '../../accounts/service';
 import { setQuiet } from '../../log';
 import { NameStore } from '../../model/names';
 import { Office } from '../../model/office';
+import { createTerminalParser } from '../terminal';
 import { externalActivity, ExternalSource, toolDisplayName, type ExternalEvent } from './source';
 
 setQuiet(true);
@@ -16,7 +20,7 @@ afterEach(() => {
   stops = [];
 });
 
-function setup(opts: { ttlMin?: number } = {}) {
+function setup(opts: { ttlMin?: number; transcriptsDir?: string } = {}) {
   let clock = 1_800_000_000_000;
   const now = () => clock;
   const late: { office?: Office } = {};
@@ -31,7 +35,7 @@ function setup(opts: { ttlMin?: number } = {}) {
     now,
   });
   late.office = office;
-  const source = new ExternalSource({ accounts, office, now, sweep: false, ttlMin: opts.ttlMin });
+  const source = new ExternalSource({ accounts, office, now, sweep: false, ttlMin: opts.ttlMin, transcriptsDir: opts.transcriptsDir });
   stops.push(() => source.stop());
   const ev = (e: Partial<ExternalEvent> & Pick<ExternalEvent, 'event'>) => source.applyEvent({ tool: 'grok', session: 's1', cwd: CWD, ...e });
   return {
@@ -150,5 +154,75 @@ describe('helpers', () => {
 
   it('externalActivity: kind padrão other', () => {
     expect(externalActivity({ tool: 'grok', session: 's', event: 'activity', text: 'Fazendo algo' }, 'id', 1)).toMatchObject({ kind: 'other', icon: '🛠️' });
+  });
+});
+
+describe('ExternalSource: conversa (transcript)', () => {
+  it('as linhas enviadas formam o arquivo que o terminal lê; sair da sessão apaga o arquivo', () => {
+    const transcriptsDir = mkdtempSync(join(tmpdir(), 'habblaud-external-'));
+    const w = setup({ transcriptsDir });
+    w.ev({ event: 'start' });
+    const line = JSON.stringify({ type: 'user', uuid: 'u1', timestamp: '2026-01-01T00:00:00.000Z', message: { role: 'user', content: 'oi' } });
+    expect(w.source.appendTranscript({ tool: 'grok', session: 's1', lines: [line] })).toEqual({ ok: true });
+    const file = w.source.transcriptPathOf('grok:s1')!;
+    expect(file.startsWith(transcriptsDir)).toBe(true);
+    expect(readFileSync(file, 'utf8')).toBe(`${line}\n`);
+    // O formato é o do transcript do Claude Code: o parser do terminal transforma a linha em uma entrada.
+    expect(createTerminalParser().push(line).map((e) => e.kind)).toEqual(['user']);
+
+    w.ev({ event: 'end' });
+    expect(w.source.transcriptPathOf('grok:s1')).toBeUndefined();
+    expect(existsSync(file)).toBe(false);
+    rmSync(transcriptsDir, { recursive: true, force: true });
+  });
+
+  it('ids diferentes não batem o mesmo arquivo, mesmo depois de limpos para o nome', () => {
+    const transcriptsDir = mkdtempSync(join(tmpdir(), 'habblaud-external-'));
+    const w = setup({ transcriptsDir });
+    w.ev({ event: 'start' });
+    w.source.applyEvent({ tool: 'grok', session: 'a/b', event: 'start', cwd: CWD });
+    for (const session of ['s1', 'a/b']) w.source.appendTranscript({ tool: 'grok', session, lines: ['{}'] });
+    expect(w.source.transcriptPathOf('grok:s1')).not.toBe(w.source.transcriptPathOf('grok:a/b'));
+    rmSync(transcriptsDir, { recursive: true, force: true });
+  });
+
+  it('a primeira remessa de uma sessão substitui o que estiver no caminho; as seguintes acrescentam', () => {
+    const transcriptsDir = mkdtempSync(join(tmpdir(), 'habblaud-external-'));
+    const w = setup({ transcriptsDir });
+    w.ev({ event: 'start' });
+    w.source.appendTranscript({ tool: 'grok', session: 's1', lines: ['{"velha":1}'] });
+    const file = w.source.transcriptPathOf('grok:s1')!;
+    w.ev({ event: 'end' });
+    writeFileSync(file, '{"sobra":1}\n'); // de outra execução, no mesmo caminho
+    w.ev({ event: 'start' });
+    w.source.appendTranscript({ tool: 'grok', session: 's1', lines: ['{"nova":1}', '{"nova":2}'] });
+    w.source.appendTranscript({ tool: 'grok', session: 's1', lines: ['{"nova":3}'] });
+    expect(readFileSync(file, 'utf8')).toBe('{"nova":1}\n{"nova":2}\n{"nova":3}\n');
+    rmSync(transcriptsDir, { recursive: true, force: true });
+  });
+
+  it('conversas de execuções anteriores são apagadas quando a fonte começa', () => {
+    const transcriptsDir = mkdtempSync(join(tmpdir(), 'habblaud-external-'));
+    const old = setup({ transcriptsDir });
+    old.ev({ event: 'start' });
+    old.source.appendTranscript({ tool: 'grok', session: 's1', lines: ['{}'] });
+    const file = old.source.transcriptPathOf('grok:s1')!;
+    const notes = join(dirname(file), 'notas.txt');
+    writeFileSync(notes, 'fica'); // só apaga o que ela mesma cria
+    expect(existsSync(file)).toBe(true);
+    setup({ transcriptsDir });
+    expect(existsSync(file)).toBe(false);
+    expect(existsSync(notes)).toBe(true);
+    rmSync(transcriptsDir, { recursive: true, force: true });
+  });
+
+  it('sessão que nunca entrou, ou fonte sem diretório de conversas, recusa', () => {
+    const w = setup();
+    w.ev({ event: 'start' });
+    expect(w.source.appendTranscript({ tool: 'grok', session: 's1', lines: ['{}'] })).toEqual({ ok: false, error: expect.any(String) });
+    const dir = mkdtempSync(join(tmpdir(), 'habblaud-external-'));
+    const comDir = setup({ transcriptsDir: dir });
+    expect(comDir.source.appendTranscript({ tool: 'grok', session: 'nunca', lines: ['{}'] })).toEqual({ ok: false, error: expect.any(String) });
+    rmSync(dir, { recursive: true, force: true });
   });
 });

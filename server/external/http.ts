@@ -5,12 +5,13 @@
 //
 //   POST /api/external/events  {tool, toolLabel?, session, event, cwd?, title?, model?, text?, kind?, detail?,
 //                               toolName?, input?}: 200 {ok: true} | 400 {error} | 404 {error} (fonte desligada)
+//   POST /api/external/transcript  {tool, session, lines}: a conversa, para o terminal (no fim do arquivo)
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isAbsolute } from 'node:path';
 import type { ActivityKind } from '../../shared/types';
 import { HttpError, readJson, sendJson } from '../http/app';
 import { errMsg, log } from '../log';
-import { EXTERNAL_EVENTS, KIND_ICONS, type ExternalEvent, type ExternalEventName, type ExternalLive } from '../sources/external/source';
+import { EXTERNAL_EVENTS, KIND_ICONS, type ExternalEvent, type ExternalEventName, type ExternalLive, type ExternalTranscript } from '../sources/external/source';
 import { tr } from '../../shared/i18n';
 
 type Rec = Record<string, unknown>;
@@ -86,6 +87,57 @@ export async function handleExternalEvent(req: IncomingMessage, res: ServerRespo
     result = live.applyEvent(ev);
   } catch (err) {
     log.warnOnce(`external-event:${errMsg(err)}`, tr('Agentes externos: falha ao aplicar um evento ({0}).', [errMsg(err)]));
+    throw err;
+  }
+  if (result.ok) sendJson(res, 200, { ok: true });
+  else sendJson(res, 400, { error: result.error });
+}
+
+// ------------------------------------------------------------------ conversa (transcript)
+//
+//   POST /api/external/transcript  {tool, session, lines: string[]}: 200 {ok: true} | 400 {error} | 404 {error}
+//
+// Sem isso o terminal não abre para um agente externo. Cada linha é uma de um transcript do Claude Code (o formato
+// que sources/terminal.ts lê); quem manda traduz a conversa da sua ferramenta para esse formato.
+
+/** Por pedido: quantas linhas, e quantos caracteres tem cada uma (o corpo inteiro ainda passa por MAX_BODY). */
+const LINES_MAX = 200;
+const LINE_MAX = 64 * 1024;
+
+/** Valida o corpo de POST /api/external/transcript. */
+export function parseExternalTranscript(raw: unknown): ExternalTranscript {
+  const r = rec(raw);
+  if (!r) throw new HttpError(400, tr('esperado um objeto JSON com tool, session e lines'));
+  const tool = optStr(r, 'tool', 32)?.toLowerCase();
+  if (!tool || !TOOL_RE.test(tool)) throw new HttpError(400, tr('tool precisa ser um nome curto com letras minúsculas, números e hífen (ex.: grok)'));
+  if (RESERVED_TOOLS.has(tool)) throw new HttpError(400, tr('{0} já tem suporte próprio no Habblaud: use o mod ou os hooks dele', [tool]));
+  const session = optStr(r, 'session', 200);
+  if (!session) throw new HttpError(400, tr('session é obrigatório (um id estável da sessão)'));
+  if (!Array.isArray(r.lines) || r.lines.length === 0 || r.lines.length > LINES_MAX) {
+    throw new HttpError(400, tr('lines precisa ser uma lista de 1 a {0} linhas', [LINES_MAX]));
+  }
+  const lines: string[] = [];
+  for (const line of r.lines) {
+    if (typeof line !== 'string') throw new HttpError(400, tr('cada linha de lines precisa ser texto'));
+    // Uma quebra de linha estragaria o JSONL: cada linha do arquivo é um JSON.
+    if (line.length > LINE_MAX || /[\r\n]/.test(line)) throw new HttpError(400, tr('linha da conversa inválida (quebra de linha ou mais de {0} caracteres)', [LINE_MAX]));
+    lines.push(line);
+  }
+  return { tool, session, lines };
+}
+
+/** Trata POST /api/external/transcript (método e trava já conferidos). */
+export async function handleExternalTranscript(req: IncomingMessage, res: ServerResponse, live: ExternalLive | undefined): Promise<void> {
+  const t = parseExternalTranscript(await readJson(req));
+  if (!live?.appendTranscript) {
+    sendJson(res, 404, { error: tr('conversas de agentes externos desligadas') });
+    return;
+  }
+  let result;
+  try {
+    result = live.appendTranscript(t);
+  } catch (err) {
+    log.warnOnce(`external-transcript:${errMsg(err)}`, tr('Agentes externos: falha ao guardar a conversa ({0}).', [errMsg(err)]));
     throw err;
   }
   if (result.ok) sendJson(res, 200, { ok: true });

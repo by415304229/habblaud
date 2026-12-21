@@ -3,7 +3,9 @@
 // (scripts/agent-event.mjs faz isso pela linha de comando).
 //
 // Cada ferramenta vira uma conta (provider 'external', id = o slug da ferramenta: "grok") e cada sessão, um
-// personagem na sala do projeto (`cwd`). Não há arquivo de conversa: o que aparece é só o que os eventos contam.
+// personagem na sala do projeto (`cwd`). O que aparece vem dos eventos; a conversa só existe se quem os manda
+// também mandar as linhas dela para POST /api/external/transcript (appendTranscript), no formato do transcript do
+// Claude Code — aí o terminal do personagem funciona como o dos agentes nativos.
 //
 // Eventos (campo `event`):
 //   start     a sessão abriu (o personagem chega ocioso)
@@ -15,10 +17,14 @@
 //   end       a sessão fechou (o personagem vai embora)
 // O primeiro evento de uma sessão precisa do `cwd` (a pasta do projeto, que define a sala). Uma sessão sem eventos
 // por HABBLAUD_EXTERNAL_TTL minutos (padrão 30) sai sozinha: o script que a acompanhava pode ter morrido sem `end`.
+import { createHash } from 'node:crypto';
+import { appendFileSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { Activity, ActivityKind, AgentStats, AgentStatus, SourceInfo } from '../../../shared/types';
 import { describePrompt, describeTool, maskSecrets, truncate } from '../../../shared/activity';
 import { tr } from '../../../shared/i18n';
 import type { AccountsService } from '../../accounts/service';
+import { errMsg } from '../../log';
 import type { Office } from '../../model/office';
 import type { AgentSource } from '../source';
 
@@ -53,9 +59,23 @@ export interface ExternalEvent {
 
 export type ExternalApplyResult = { ok: true } | { ok: false; error: string };
 
-/** O que a rota precisa da fonte: aplicar um evento. */
+/**
+ * Um lote da conversa de uma sessão externa (POST /api/external/transcript): linhas JSONL no formato do
+ * transcript do Claude Code, que é o que o terminal lê (sources/terminal.ts). Sem elas o terminal do
+ * agente externo não abre.
+ */
+export interface ExternalTranscript {
+  tool: string;
+  session: string;
+  lines: string[];
+}
+
+export type ExternalTranscriptResult = { ok: true } | { ok: false; error: string };
+
+/** O que a rota precisa da fonte: aplicar um evento (e, se a fonte guarda conversas, acrescentar linhas). */
 export interface ExternalLive {
   applyEvent(ev: ExternalEvent): ExternalApplyResult;
+  appendTranscript?(t: ExternalTranscript): ExternalTranscriptResult;
 }
 
 export const DEFAULT_TTL_MIN = 30;
@@ -117,6 +137,8 @@ interface SessionState {
   seq: number;
   /** Eventos `activity` recebidos (o "ferramentas usadas" do agente). */
   toolCalls: number;
+  /** Arquivo da conversa, se alguém mandou linhas (appendTranscript). */
+  transcript?: string;
 }
 
 export interface ExternalSourceOptions {
@@ -127,6 +149,36 @@ export interface ExternalSourceOptions {
   now?: () => number;
   /** Varredura das sessões esquecidas (desligada nos testes, que chamam sweep()). */
   sweep?: boolean;
+  /** Onde guardar as conversas enviadas por POST /api/external/transcript; ausente = não guarda. */
+  transcriptsDir?: string;
+}
+
+/** Nome de arquivo seguro para o id que quem manda os eventos escolheu (o hash evita colisões). */
+function fileStem(id: string): string {
+  const safe = id.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100);
+  return `${safe}-${createHash('sha1').update(id).digest('hex').slice(0, 8)}`;
+}
+
+/**
+ * Conversas de execuções anteriores: o processo pode ter morrido sem passar por close(), e nele nenhuma sessão
+ * sobrevive — tudo que está na pasta é sobra. Só apaga o que appendTranscript cria (`<ferramenta>/<sessão>.jsonl`).
+ */
+function clearTranscripts(dir: string): void {
+  let tools: string[];
+  try {
+    tools = readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const tool of tools) {
+    const sub = join(dir, tool);
+    try {
+      if (!statSync(sub).isDirectory()) continue;
+      for (const file of readdirSync(sub)) if (file.endsWith('.jsonl')) rmSync(join(sub, file), { force: true });
+    } catch {
+      // A pasta sumiu no meio do caminho: segue para a próxima.
+    }
+  }
 }
 
 /** Os eventos não contam tokens nem custo: só as atividades (toolCalls). */
@@ -160,6 +212,7 @@ export class ExternalSource implements AgentSource, ExternalLive {
   constructor(private readonly opts: ExternalSourceOptions) {
     this.now = opts.now ?? Date.now;
     this.ttlMs = Math.max(1, opts.ttlMin ?? DEFAULT_TTL_MIN) * 60_000;
+    if (opts.transcriptsDir) clearTranscripts(opts.transcriptsDir);
   }
 
   start(): void {
@@ -183,9 +236,29 @@ export class ExternalSource implements AgentSource, ExternalLive {
     }));
   }
 
-  /** Não há arquivo de conversa: o terminal e o histórico não mostram agentes externos. */
-  transcriptPathOf(): string | undefined {
-    return undefined;
+  /** Arquivo da conversa: só existe para a sessão a quem mandaram linhas (POST /api/external/transcript). */
+  transcriptPathOf(agentId: string): string | undefined {
+    return this.sessions.get(agentId)?.transcript;
+  }
+
+  /** Acrescenta linhas à conversa da sessão. A sessão precisa ter entrado com um evento antes. */
+  appendTranscript(t: ExternalTranscript): ExternalTranscriptResult {
+    const s = this.sessions.get(`${this.toolOf(t).account}:${t.session}`);
+    if (!s) return { ok: false, error: tr('sessão desconhecida: mande um evento dela primeiro') };
+    const dir = this.opts.transcriptsDir;
+    if (!dir) return { ok: false, error: tr('conversas de agentes externos desligadas') };
+    try {
+      // A primeira remessa desta sessão (neste processo) começa um arquivo novo; as seguintes acrescentam.
+      const first = s.transcript === undefined;
+      const file = s.transcript ?? (s.transcript = join(dir, fileStem(t.tool), `${fileStem(t.session)}.jsonl`));
+      mkdirSync(dirname(file), { recursive: true });
+      const body = t.lines.map((line) => `${line}\n`).join('');
+      if (first) writeFileSync(file, body, 'utf8');
+      else appendFileSync(file, body, 'utf8');
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: errMsg(err) };
+    }
   }
 
   /** Tira as sessões sem eventos há mais de HABBLAUD_EXTERNAL_TTL minutos. */
@@ -267,6 +340,8 @@ export class ExternalSource implements AgentSource, ExternalLive {
 
   private close(s: SessionState): void {
     this.sessions.delete(s.key);
+    // A conversa vai junto: o terminal só mostra agentes ainda no escritório.
+    if (s.transcript) rmSync(s.transcript, { force: true });
     this.opts.office.closeMain(s.key);
   }
 
@@ -275,7 +350,7 @@ export class ExternalSource implements AgentSource, ExternalLive {
   }
 
   /** A ferramenta do evento, registrada como conta na primeira vez (e quando o nome exibido muda). */
-  private toolOf(ev: ExternalEvent): ToolState {
+  private toolOf(ev: { tool: string; toolLabel?: string }): ToolState {
     const label = toolDisplayName(ev.tool, ev.toolLabel);
     const known = this.tools.get(ev.tool);
     if (known && (known.label === label || !ev.toolLabel)) return known;

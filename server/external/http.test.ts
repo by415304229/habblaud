@@ -1,7 +1,7 @@
-// Validação do corpo de POST /api/external/events.
+// Validação do corpo de POST /api/external/events e de POST /api/external/transcript.
 import { describe, expect, it } from 'vitest';
 import { HttpError } from '../http/app';
-import { parseExternalEvent } from './http';
+import { parseExternalEvent, parseExternalTranscript } from './http';
 
 function err(raw: unknown): string {
   try {
@@ -53,5 +53,32 @@ describe('parseExternalEvent', () => {
     expect(err({ tool: 'grok', session: 's', event: 'activity', kind: 'dançar' })).toMatch(/kind/);
     expect(err({ tool: 'grok', session: 's', event: 'start', title: 5 })).toMatch(/texto/);
     expect(err({ tool: 'grok', session: 'x'.repeat(201), event: 'start' })).toMatch(/200/);
+  });
+});
+
+describe('parseExternalTranscript', () => {
+  const err = (raw: unknown): string => {
+    try {
+      parseExternalTranscript(raw);
+    } catch (e) {
+      expect(e).toBeInstanceOf(HttpError);
+      expect((e as HttpError).status).toBe(400);
+      return (e as Error).message;
+    }
+    throw new Error('esperava recusa');
+  };
+
+  it('aceita tool, session e as linhas como vieram', () => {
+    const line = JSON.stringify({ type: 'user', uuid: 'u1', message: { role: 'user', content: 'oi' } });
+    expect(parseExternalTranscript({ tool: 'Grok', session: 's1', lines: [line] })).toEqual({ tool: 'grok', session: 's1', lines: [line] });
+  });
+
+  it('recusa sem linhas, com linha que não é texto, com quebra de linha dentro da linha, ou com ferramenta reservada', () => {
+    expect(err({ tool: 'grok', session: 's' })).toMatch(/lines/);
+    expect(err({ tool: 'grok', session: 's', lines: [] })).toMatch(/lines/);
+    expect(err({ tool: 'grok', session: 's', lines: [42] })).toMatch(/texto/);
+    expect(err({ tool: 'grok', session: 's', lines: ['{"a":1}\n{"b":2}'] })).toMatch(/quebra de linha/);
+    expect(err({ tool: 'grok', session: 's', lines: ['x'.repeat(64 * 1024 + 1)] })).toMatch(/caracteres/);
+    expect(err({ tool: 'codex', session: 's', lines: ['{}'] })).toMatch(/suporte próprio/);
   });
 });

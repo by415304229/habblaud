@@ -171,9 +171,10 @@ if (opencode) agents.add(opencode);
 // Eventos dos hooks do Codex (POST /api/codex/events, mod/habblaud-codex/hook.mjs): vão para a fonte do Codex ao vivo
 // (CodexLive); sem ela (nenhuma pasta do Codex ou HABBLAUD_CODEX=0) a rota responde {ok: false}.
 const codexLive: CodexLive | undefined = codex;
-// Agentes externos (ferramentas sem suporte próprio): entram por POST /api/external/events;
-// HABBLAUD_EXTERNAL=0 desliga (a rota responde 404).
-const external = config.external ? new ExternalSource({ accounts, office, ttlMin: config.externalTtlMin }) : undefined;
+// Agentes externos (ferramentas sem suporte próprio): entram por POST /api/external/events, e a conversa
+// (para o terminal) por POST /api/external/transcript, guardada em <dataDir>/external;
+// HABBLAUD_EXTERNAL=0 desliga (as rotas respondem 404).
+const external = config.external ? new ExternalSource({ accounts, office, ttlMin: config.externalTtlMin, transcriptsDir: join(config.dataDir, 'external') }) : undefined;
 if (external) agents.add(external);
 // Chave local do hook do Codex (codex/key.ts), só com o Codex no escritório: a prova das chamadas do hook que não vêm
 // pelo loopback (no Docker, todas). Fora do Docker, ~/.habblaud/codex-hook.key (a pasta do codex-hook.json que o hook lê),

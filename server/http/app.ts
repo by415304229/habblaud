@@ -6,7 +6,7 @@ import type { AccessInfo, AgentInfo, ModSummary, OfficeSnapshot, SourceInfo, Upd
 import type { AccountsService } from '../accounts/service';
 import { type CodexHookAuth, handleCodexEvent, handleCodexUsage, verifyHookCall } from '../codex/http';
 import { createProofChecker } from '../codex/key';
-import { handleExternalEvent } from '../external/http';
+import { handleExternalEvent, handleExternalTranscript } from '../external/http';
 import type { DayStatsService } from '../history/daystats';
 import type { Office } from '../model/office';
 import type { CodexLive } from '../sources/codex/live';
@@ -530,12 +530,16 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
       }
       return true;
     }
-    if (path === '/api/external/events') {
-      // Eventos de agentes externos: como os do Codex, só valem vindos do próprio computador.
+    if (path === '/api/external/events' || path === '/api/external/transcript') {
+      // Eventos e conversas de agentes externos: como os do Codex, só valem vindos do próprio computador.
       if (method !== 'POST') methodNotAllowed(res, 'POST');
       else if (!trusted(req) || (!deps.inDocker && !isLoopbackAddress(req.socket.remoteAddress))) {
         sendJson(res, 403, { error: denied(req, tr('eventos de agentes externos só são aceitos pelo próprio computador (http://localhost ou http://127.0.0.1)')) });
-      } else handleExternalEvent(req, res, deps.externalLive).catch((err) => fail(res, err));
+      } else {
+        const external = deps.externalLive;
+        const handled = path.endsWith('/transcript') ? handleExternalTranscript(req, res, external) : handleExternalEvent(req, res, external);
+        handled.catch((err) => fail(res, err));
+      }
       return true;
     }
     if (path === '/api/spawn' || path.startsWith('/api/spawn/')) {
