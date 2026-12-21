@@ -416,7 +416,10 @@ function autostartState() {
     if (r.code !== 0 || r.error) return { installed: undefined, running: undefined, detail: r.error ?? r.out };
     try {
       const j = JSON.parse(r.out);
-      return { installed: j.installed, running: j.state === 'Running', detail: j.installed ? `state ${j.state}, last run ${j.lastRun}, result ${j.lastResult}` : '' };
+      // 任务计划程序的两种「结果」不是出错：267009 = 正在运行；2147946720 = 2 分钟检查时它已经在跑，没有重复启动
+      const last = Number(j.lastResult);
+      const outcome = last === 267009 ? 'started, still running' : last === 2147946720 ? 'the last 2-minute check found it running and left it alone' : `result ${j.lastResult}`;
+      return { installed: j.installed, running: j.state === 'Running', detail: j.installed ? `state ${j.state}, last start ${j.lastRun}, ${outcome}` : '' };
     } catch {
       return { installed: undefined, running: undefined, detail: r.out };
     }
