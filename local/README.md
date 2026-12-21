@@ -20,9 +20,10 @@ node habblaud/local/reporter.mjs --install --url https://office.by1994.top --tok
 node habblaud/local/reporter.mjs --status
 ```
 
-- `--install` 把地址、密钥和设备名存进这台设备的 `~/.office-reporter.env`（权限 600），然后注册成**登录就启动、退了自动再起**：
-  Windows 是当前用户的计划任务 `HabblaudOfficeReporter`（不弹窗口、不需要管理员），macOS 是 LaunchAgent
-  `top.by1994.office-reporter`，Linux 是 systemd 用户服务 `office-reporter`。密钥不在任何命令行里。
+- `--install` 把地址、密钥和设备名存进这台设备的 `~/.office-reporter.env`（权限 600），然后注册成**登录就启动、停了自动再起**：
+  Windows 是当前用户的计划任务 `HabblaudOfficeReporter`（不弹窗口、不需要管理员；它每 2 分钟检查一次，上报器不在就拉起来，
+  在跑就什么都不做），macOS 是 LaunchAgent `top.by1994.office-reporter`，Linux 是 systemd 用户服务 `office-reporter`。
+  密钥不在任何命令行里。
 - 设备名默认用主机名，它在办公室里就是房间名（`C:/Devices/<设备名>`）；想换加 `--device <名字>`。
 - `--status`：装了没、在不在跑、往哪儿报、最近的日志。`--uninstall`：取消自启动（配置文件留着，要删自己删）。
 - 上报密钥在服务器上的 `deploy/.env` 里（`OFFICE_TOKEN`）。它不要进任何仓库，也不要写进会同步出去的记忆。
@@ -121,7 +122,7 @@ habblaud 没开时上报器不报错，每 5 秒重试；连上后把所有小�
 - dsh / Strata 的「在线」是按最近活动时间推定的：终端开着但半小时没动，小人也会先离开。
 - ZCode 和 dsh 都是靠读它们的内部数据，版本更新后字段变了会读不到——上报器会降级并在日志里提示，不会崩溃。
 - dsh 的终端只在测试里用真实格式的日志走过，没有对着一个正在跑的 dsh 会话实测过。
-- 自启动只在 Windows 上实测过；macOS（launchd）和 Linux（systemd）的写法是标准的，但没在真机上跑过。
+- 自启动只在 Windows 上实测过（包括杀掉之后两分钟内自己回来）；macOS（launchd）和 Linux（systemd）的写法是标准的，但没在真机上跑过。
 
 ## 文件
 

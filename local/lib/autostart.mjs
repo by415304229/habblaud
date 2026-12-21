@@ -63,8 +63,13 @@ export function upsertEnvFile(text, values) {
   return `${[...header, ...body].join('\n')}\n${user ? `\n${user}\n` : ''}`;
 }
 
-/** Windows：登录时启动的计划任务（当前用户，不需要管理员）。经 conhost --headless 跑，不弹黑窗口；退出了一分钟后自动再起。 */
-export function windowsPs1(cmd, { kind = 'install', name = TASK_NAME } = {}) {
+/**
+ * Windows：当前用户的计划任务，登录时启动（不需要管理员）。
+ * 经 conhost --headless 跑，不弹黑窗口。conhost 不管里面的程序怎么退出，自己一律按 0 退出，所以
+ * 「失败后重启」指望不上；靠的是另一条规则：每 2 分钟触发一次，已经在跑就不重复启动（IgnoreNew）——
+ * 不管它是怎么停的，最迟两分钟被拉回来。
+ */
+export function windowsPs1(cmd, { kind = 'install', name = TASK_NAME, everyMinutes = 2 } = {}) {
   const user = '([System.Security.Principal.WindowsIdentity]::GetCurrent().Name)';
   const argument = `--headless "${cmd.node}" "${cmd.script}" --log "${cmd.log}"`;
   if (kind === 'uninstall') {
@@ -93,9 +98,10 @@ export function windowsPs1(cmd, { kind = 'install', name = TASK_NAME } = {}) {
     `$conhost = Join-Path $env:SystemRoot 'System32\\conhost.exe'`,
     `$action = New-ScheduledTaskAction -Execute $conhost -Argument ${psQuote(argument)} -WorkingDirectory ${psQuote(cmd.cwd)}`,
     `$trigger = New-ScheduledTaskTrigger -AtLogOn -User ${user}`,
+    `$watchdog = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(${everyMinutes}) -RepetitionInterval (New-TimeSpan -Minutes ${everyMinutes}) -RepetitionDuration (New-TimeSpan -Days 3650)`,
     '$settings = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew',
     `$principal = New-ScheduledTaskPrincipal -UserId ${user} -LogonType Interactive -RunLevel Limited`,
-    `Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description ${psQuote(DESCRIPTION)} -Force | Out-Null`,
+    `Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger, $watchdog -Settings $settings -Principal $principal -Description ${psQuote(DESCRIPTION)} -Force | Out-Null`,
     `Start-ScheduledTask -TaskName $name`,
     `Write-Output 'started'`,
     '',

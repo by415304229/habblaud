@@ -357,7 +357,7 @@ function install(args, configFile) {
   if (paths.kind === 'windows') {
     const r = powershell(windowsPs1(cmd, { kind: 'install' }));
     if (r.code !== 0 || r.error) return fail(`could not register the scheduled task "${TASK_NAME}": ${r.error ?? r.out}`);
-    console.log(`[reporter] installed: scheduled task "${TASK_NAME}" starts the reporter at logon and restarts it a minute after it exits`);
+    console.log(`[reporter] installed: scheduled task "${TASK_NAME}" starts the reporter at logon; a 2-minute check brings it back if it ever stops`);
   } else if (paths.kind === 'launchd') {
     fs.mkdirSync(path.dirname(paths.plist), { recursive: true });
     fs.writeFileSync(paths.plist, launchdPlist(cmd));

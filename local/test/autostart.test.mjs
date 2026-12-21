@@ -47,12 +47,16 @@ test('the command line beats the environment, which beats the config file', () =
 
 // ---------------------------------------------------------------- Windows
 
-test('Windows: a logon task for the current user that hides the window, restarts on exit, and carries no token', () => {
+test('Windows: a logon task for the current user that hides the window, carries no token, and comes back by itself', () => {
   const ps = windowsPs1(cmd, { kind: 'install' });
   assert.ok(ps.includes(`$name = '${TASK_NAME}'`));
   assert.ok(ps.includes(`-Argument '--headless "C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\me\\code\\habblaud\\local\\reporter.mjs" --log "C:\\Users\\me\\.office-reporter.log"'`));
   assert.ok(ps.includes(`-WorkingDirectory '${cmd.cwd}'`));
   assert.ok(ps.includes('New-ScheduledTaskTrigger -AtLogOn -User'));
+  // conhost 一律按 0 退出，所以不能靠「失败后重启」：每 2 分钟触发一次，已经在跑就不重复启动
+  assert.ok(ps.includes('New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) -RepetitionInterval (New-TimeSpan -Minutes 2)'));
+  assert.ok(ps.includes('-Trigger $trigger, $watchdog') && ps.includes('-MultipleInstances IgnoreNew'));
+  assert.ok(windowsPs1(cmd, { kind: 'install', everyMinutes: 5 }).includes('-RepetitionInterval (New-TimeSpan -Minutes 5)'));
   assert.ok(ps.includes('New-ScheduledTaskPrincipal -UserId') && ps.includes('-LogonType Interactive -RunLevel Limited')); // 不需要管理员
   assert.ok(ps.includes('-RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)') && ps.includes('-ExecutionTimeLimit ([TimeSpan]::Zero)')); // 不限时
   assert.ok(ps.includes('Register-ScheduledTask') && ps.includes('-Force') && ps.includes('Start-ScheduledTask'));
