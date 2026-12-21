@@ -1,2 +1,2 @@
-# 服务器上跑的脚本要保持 LF（在 Windows 上检出也不会变成 CRLF）
-deploy/*.sh text eol=lf
+# 服务器上跑的文件要保持 LF（在 Windows 上检出也不会变成 CRLF）
+deploy/* text eol=lf

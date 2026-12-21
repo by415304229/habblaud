@@ -26,6 +26,8 @@ for f in Dockerfile.runtime Dockerfile.runtime.dockerignore install-server.sh do
 done
 chmod 755 "$STAGE/deploy/install-server.sh"
 printf 'habblaud office, built from commit %s at %s\n' "$COMMIT" "$(date -u +%FT%TZ)" > "$STAGE/PREBUILT"
+# Windows 的工作区里文件可能是 CRLF：包里一律 LF（服务器上的 Dockerfile、compose、nginx 配置都不认 CR）
+sed -i 's/\r$//' "$STAGE/package.json" "$STAGE"/deploy/* "$STAGE/PREBUILT"
 
 tar -czf "$OUT" -C "$STAGE" .
 echo "打好包了：$OUT（$(du -h "$OUT" | cut -f1)，来自提交 $COMMIT）"
