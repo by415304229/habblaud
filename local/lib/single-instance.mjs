@@ -10,8 +10,9 @@ import { randomBytes } from 'node:crypto';
 /** 远程模式和本地模式各用一个端口（只在本机回环上，和 Habblaud 的 4747 / 4748 错开）。 */
 export const LOCK_PORTS = { remote: 47479, local: 47478 };
 
-export function lockFileFor(home) {
-  return path.join(home, '.office-reporter.lock');
+/** 锁文件按端口分开：远程模式和本地模式各一个，互不覆盖对方记的密钥。 */
+export function lockFileFor(home, port = LOCK_PORTS.remote) {
+  return path.join(home, `.office-reporter.${port}.lock`);
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

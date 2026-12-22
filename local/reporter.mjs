@@ -439,7 +439,7 @@ function autostartState() {
 function status(args, configFile) {
   const st = autostartState();
   console.log(`[reporter] autostart: ${st.installed ? 'installed' : 'not installed'}${st.running === undefined ? '' : st.running ? ', running' : ', not running'}${st.detail ? ` (${st.detail})` : ''}`);
-  const running = runningInstance(lockFileFor(HOME));
+  const running = runningInstance(lockFileFor(HOME, args.url ? LOCK_PORTS.remote : LOCK_PORTS.local));
   console.log(`[reporter] running reporter: ${running ? `pid ${running.pid} (since ${running.since})` : 'none found'}`);
   console.log(`[reporter] reports to: ${args.url ?? `(the local habblaud, port ${args.port})`}`);
   console.log(`[reporter] token: ${args.token ? `set (${args.token.length} chars)` : 'not set'}`);
@@ -508,9 +508,10 @@ async function main() {
   // 一台设备上只跑一个上报器：新实例让旧的退出再占上（Windows 上停计划任务不会结束 node 子进程，
   // 旧的会一直跑下去，手里可能还是过期的密钥）。--once / --dry-run 只是看一眼，不抢。
   if (!args.dryRun) {
+    const lockPort = args.url ? LOCK_PORTS.remote : LOCK_PORTS.local;
     const lock = await claimSingleInstance({
-      port: args.url ? LOCK_PORTS.remote : LOCK_PORTS.local,
-      lockFile: lockFileFor(HOME),
+      port: lockPort,
+      lockFile: lockFileFor(HOME, lockPort),
       log: (m) => log(`[reporter] ${m}`),
     });
     if (lock.detail) log(`[reporter] ${lock.detail}`);
