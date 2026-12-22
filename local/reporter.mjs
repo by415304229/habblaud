@@ -26,8 +26,11 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createDshAdapter } from './adapters/dsh.mjs';
 import { createZCodeAdapter } from './adapters/zcode.mjs';
+import { createDshRpc } from './lib/dsh-rpc.mjs';
 import { diffEvents, heartbeatEvents } from './lib/diff.mjs';
+import { readZCodePlanUsage } from './lib/plan-usage.mjs';
 import { LOCK_PORTS, claimSingleInstance, lockFileFor, runningInstance } from './lib/single-instance.mjs';
+import { installZCodeHooks, removeZCodeHooks, zcodeHooksState, ZCODE_CONFIG } from './lib/zcode-hooks.mjs';
 import {
   LABEL,
   TASK_NAME,
@@ -53,6 +56,18 @@ const FORGET_COOLDOWN_MS = 10_000;
 /** 远程模式下每台设备在办公室里的「楼层」前缀。 */
 const DEVICE_ROOT = 'C:/Devices';
 const LOCAL_URL = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\/?$/i;
+/**
+ * 多久去办公室报一次到（「这台设备还看着这些会话」，顺带取走给 dsh 的消息）。办公室那边 10 秒没报到就不让
+ * 给这个会话发消息，所以要比它短。
+ */
+export const INBOX_MS = 4_000;
+/** 多久把账户额度报一次给办公室（卡片上 30 分钟没更新就标成旧的）。 */
+export const USAGE_MS = 5 * 60_000;
+/**
+ * 标题以这个开头的会话不报、也不替它收消息：办公室的转交器（local/bridge.mjs）自己就是一个 ZCode 会话，
+ * 它只是条管道，不该作为小人出现在办公室里。
+ */
+export const BRIDGE_TITLE = '[office-bridge]';
 /** 一批对话行：Habblaud 的请求体上限是 256 KB，按字节算（中文一个字 3 字节）。 */
 const TRANSCRIPT_BYTES_PER_POST = 192 * 1024;
 const TRANSCRIPT_LINES_PER_POST = 20;
@@ -66,13 +81,16 @@ const LOG_ROTATE_BYTES = 5 * 1024 * 1024;
 const USAGE = `Usage: node local/reporter.mjs [--once] [--dry-run] [--verbose] [--no-transcript] [--port <port>] [--interval <ms>]
                                [--url <https://office.example.com> --token <secret> [--device <name>]]
                                [--config <file>] [--log <file>]
-                               [--install | --status | --uninstall]
+                               [--install | --status | --uninstall | --zcode-hooks | --zcode-hooks-off]
 
   --install          把这台设备设成登录就上报（地址和密钥存进 ~/.office-reporter.env）
   --status           装了没、在不在跑、往哪儿报、最近的日志
   --uninstall        取消开机自启（配置文件留着）
   --local            只发给本机的 Habblaud，无视配置文件里的服务器（office.mjs 用它拉起本地办公室）
   --no-transcript    不读也不传对话内容（点开小人看不到终端，只看得到状态）
+  --zcode-hooks      往 ZCode 的配置里加两个钩子（Stop / UserPromptSubmit：办公室发来的消息在一轮结束时、或你下次发话时送进会话）。
+                     转交器（local/bridge.mjs）不在时的兜底；会先备份 ~/.zcode/cli/config.json
+  --zcode-hooks-off  把那两个钩子拿掉
   环境变量：HABBLAUD_PORT  OFFICE_URL / OFFICE_TOKEN / OFFICE_DEVICE  REPORT_TRANSCRIPT=0  REPORT_PRESENCE_MIN`;
 
 /** 设备名 → 能放进路径的样子（"MacBook Pro" → "MacBook-Pro"）。 */
@@ -100,6 +118,8 @@ export function parseArgs(argv, env = process.env) {
     else if (a === '--install') out.install = true;
     else if (a === '--uninstall') out.uninstall = true;
     else if (a === '--status') out.status = true;
+    else if (a === '--zcode-hooks') out.zcodeHooks = true; // 把办公室的钩子装进 ZCode 的配置（发消息的兜底）
+    else if (a === '--zcode-hooks-off') out.zcodeHooksOff = true;
     else if (a === '--local') out.local = true; // 单机模式：无视配置文件里的服务器地址和密钥（office.mjs 用）
     else if (a === '-h' || a === '--help') out.help = true;
     else if (a === '--port' || a === '--interval') out[a.slice(2)] = Number(argv[++i]);
@@ -109,14 +129,26 @@ export function parseArgs(argv, env = process.env) {
   return out;
 }
 
-/** 本机有哪个 Agent 的数据就装哪个适配器（目录不存在的不装）。 */
-export function createAdapters({ home = os.homedir(), now = Date.now, env = process.env, transcript = true } = {}) {
+/**
+ * 本机有哪个 Agent 的数据就装哪个适配器（目录不存在的不装）。
+ *
+ * 能不能替一个工具收办公室里的消息，标在适配器上：
+ *   inbox = 'direct'  上报器自己投递（本机的 dsh 有 RPC：deliver 把文字送进会话）
+ *   inbox = 'remote'  上报器只报到，消息由别的进程来取（ZCode：转交器 local/bridge.mjs 或它的钩子）
+ *   没有 inbox        这个工具收不了消息（Strata：没找到往会话里送东西的接口），办公室里输入框是关着的
+ * planUsage() 有的话，读这个工具的账户额度（办公室顶部那张卡）。
+ */
+export function createAdapters({ home = os.homedir(), now = Date.now, env = process.env, transcript = true, dshRpc } = {}) {
   const presenceMin = Number.parseInt(env.REPORT_PRESENCE_MIN ?? '', 10) || 30;
-  return [
-    createZCodeAdapter({ home, now, transcript }),
-    createDshAdapter({ home: path.join(home, '.dsh'), tool: 'dsh', toolLabel: 'DSH', now, presenceMin, transcript }),
-    createDshAdapter({ home: path.join(home, '.strata', 'data', 'agent', 'home'), tool: 'strata', toolLabel: 'Strata', now, presenceMin, transcript }),
-  ];
+  const zcode = createZCodeAdapter({ home, now, transcript });
+  zcode.inbox = 'remote';
+  zcode.planUsage = () => readZCodePlanUsage({ home, now });
+  const dsh = createDshAdapter({ home: path.join(home, '.dsh'), tool: 'dsh', toolLabel: 'DSH', now, presenceMin, transcript });
+  const rpc = dshRpc ?? createDshRpc({ home });
+  dsh.inbox = 'direct';
+  dsh.deliver = (session, text, id) => rpc.prompt(session, text, { requestId: id });
+  const strata = createDshAdapter({ home: path.join(home, '.strata', 'data', 'agent', 'home'), tool: 'strata', toolLabel: 'Strata', now, presenceMin, transcript });
+  return [zcode, dsh, strata];
 }
 
 export function createReporter({
@@ -132,6 +164,8 @@ export function createReporter({
   fetchImpl = fetch,
   log = console.log,
   heartbeatMs = HEARTBEAT_MS,
+  inboxMs = INBOX_MS,
+  usageMs = USAGE_MS,
 }) {
   /** 发往哪里：没给 url 就是本机的 Habblaud；给了就是服务器上的（多台设备汇到一间办公室）。 */
   const root = url ? url.replace(/\/+$/, '') : `http://127.0.0.1:${port}`;
@@ -148,6 +182,12 @@ export function createReporter({
   let forgotCount = 0;
   let hubDown = false;
   const lastWarn = new Map();
+  /** 这一轮看到、还替它收消息的会话：{ tool, session, inbox, deliver }。 */
+  let watching = [];
+  let lastInboxAt = -Infinity;
+  let lastUsageAt = -Infinity;
+  /** 各工具上次报过去的额度（原文）：读数没变就不重复报。 */
+  const usageSent = new Map();
   const say = (msg) => log(`[reporter] ${msg}`);
   const warn = (msg) => {
     if (now() - (lastWarn.get(msg) ?? -Infinity) < WARN_EVERY_MS) return;
@@ -223,6 +263,78 @@ export function createReporter({
     }
   }
 
+  /**
+   * 发一个 JSON 过去并读回它的回答（收件箱和额度那几个接口）。没送到或对方不收：undefined（原因已经打印过，
+   * 和 post 一样记下「Habblaud 没开」，通了一次就让小人重建）。
+   */
+  async function request(pathname, body) {
+    if (dryRun) return undefined;
+    try {
+      const res = await fetchImpl(`${root}${pathname}`, { method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
+      if (res.ok) {
+        if (hubDown) recover();
+        return await res.json();
+      }
+      if (res.status !== 404) warn(`habblaud refused ${pathname} (HTTP ${res.status})`); // 404 = 功能关着（外部 Agent 或消息）
+      return undefined;
+    } catch (e) {
+      if (!hubDown) say(`habblaud at ${target} is not reachable — keeping watch; characters come back once it is up (${e.cause?.code ?? e.name})`);
+      hubDown = true;
+      return undefined;
+    }
+  }
+
+  /**
+   * 去办公室报个到（「这台设备还看着这些会话」：办公室据此决定能不能给它们发消息），并把给「本机直接投递」的
+   * 工具（dsh）的消息送进会话、回报送达或失败。ZCode 的消息不在这里取：转交器和钩子自己去取。
+   */
+  async function pollInbox(t) {
+    const groups = new Map();
+    for (const w of watching) {
+      if (!w.inbox) continue;
+      if (!groups.has(w.tool)) groups.set(w.tool, { direct: w.inbox === 'direct', sessions: [], deliver: w.deliver });
+      groups.get(w.tool).sessions.push(w.session);
+    }
+    for (const [tool, g] of groups) {
+      const r = await request('/api/external/inbox', { tool, sessions: g.sessions, fetch: g.direct });
+      for (const m of Array.isArray(r?.messages) ? r.messages : []) {
+        if (typeof m?.id !== 'string' || typeof m?.session !== 'string' || typeof m?.text !== 'string') continue;
+        const to = `${tool}:${String(m.session).slice(0, 32)}`;
+        let result = { id: m.id, ok: true };
+        try {
+          if (!g.deliver) throw new Error('this device has no way to deliver to this session');
+          await g.deliver(m.session, m.text, m.id);
+          say(`message ${m.id} delivered to ${to}`);
+        } catch (e) {
+          result = { id: m.id, ok: false, error: String(e?.message ?? e).slice(0, 200) };
+          say(`message ${m.id} not delivered to ${to} (${result.error})`);
+        }
+        await request('/api/external/inbox/ack', { tool, session: m.session, results: [result] });
+      }
+    }
+    lastInboxAt = t;
+  }
+
+  /** 把各工具的账户额度报给办公室（顶部那张卡）：有读法的才报，读数和上次报的一样就不重复发。 */
+  async function pushUsage(t) {
+    for (const adapter of adapters) {
+      if (typeof adapter.planUsage !== 'function') continue;
+      let u;
+      try {
+        u = adapter.planUsage();
+      } catch (e) {
+        warn(`${adapter.name}: could not read its plan usage (${e.message})`);
+        continue;
+      }
+      if (!u?.windows?.length) continue;
+      const sig = JSON.stringify(u);
+      if (usageSent.get(adapter.name) === sig) continue;
+      const r = await request('/api/external/usage', { tool: adapter.name, windows: u.windows, fetchedAt: u.fetchedAt });
+      if (r?.ok) usageSent.set(adapter.name, sig);
+    }
+    lastUsageAt = t;
+  }
+
   /** 把攒着的对话发给 Habblaud 的终端。会话得先由事件建出来，所以排在事件之后；一批发不出去就停，下一轮接着来。 */
   async function flushTranscripts() {
     for (const buf of transcripts.values()) {
@@ -242,20 +354,23 @@ export function createReporter({
     }
   }
 
-  /** 读一轮、翻译、发送。返回这一轮发出的事件。 */
+  /** 读一轮、翻译、发送，再去办公室报个到。返回这一轮发出的事件。 */
   async function tick() {
     const t = now();
     const wasDown = hubDown;
     const events = [];
     const alive = new Set();
+    const seen = [];
     adapters.forEach((adapter, i) => {
       let snaps;
       try {
-        snaps = adapter.poll();
+        // 转交器自己的那个 ZCode 会话不算：它只是条管道
+        snaps = adapter.poll().filter((s) => !String(s.title ?? '').startsWith(BRIDGE_TITLE));
       } catch (e) {
         warn(`${adapter.name}: could not read this round (${e.message})`);
         return; // 这一轮当它没变化
       }
+      for (const s of snaps) seen.push({ tool: s.tool, session: s.session, inbox: adapter.inbox, deliver: adapter.deliver });
       events.push(...diffEvents(sent[i], snaps, t));
       if (!transcript) return;
       for (const s of snaps) {
@@ -272,6 +387,12 @@ export function createReporter({
     for (const ev of events) await post('/api/external/events', wire(ev), `${ev.event.padEnd(9)} ${ev.tool}:${String(ev.session).slice(0, 32)}`, `${ev.toolName ?? ev.kind ?? ''} ${ev.text ?? ''}`);
     // 对话排在事件之后：会话得先在 Habblaud 那边建出来。刚连上、或有会话刚被拒绝的一轮只发事件，对话下一轮再补。
     if (transcript && !wasDown && forgotCount === forgotBefore) await flushTranscripts();
+    // 报到和额度再往后：都得等会话在 Habblaud 那边建出来。刚连上的那一轮只发事件，下一次再报。
+    watching = seen;
+    if (!wasDown && !hubDown && forgotCount === forgotBefore) {
+      if (t - lastInboxAt >= inboxMs) await pollInbox(t);
+      if (!hubDown && t - lastUsageAt >= usageMs) await pushUsage(t);
+    }
     return events;
   }
 
@@ -336,6 +457,11 @@ const fail = (msg) => {
 /** 这台设备的自启动命令：node + 这个脚本 + 日志文件。密钥不在这里，在配置文件里。 */
 function autostartCommand() {
   return commandOf({ node: process.execPath, script: HERE, cwd: REPO, log: autostartPaths({ home: HOME }).log });
+}
+
+/** ZCode 的钩子装到哪：它的配置文件、跑钩子用的 node、钩子脚本（都在这台设备上）。 */
+function hookTarget() {
+  return { configFile: ZCODE_CONFIG(HOME), node: process.execPath, script: path.join(REPO, 'local', 'hooks', 'zcode.mjs') };
 }
 
 function install(args, configFile) {
@@ -445,6 +571,8 @@ function status(args, configFile) {
   console.log(`[reporter] token: ${args.token ? `set (${args.token.length} chars)` : 'not set'}`);
   console.log(`[reporter] device: ${args.device ?? `${os.hostname()} (hostname)`}`);
   console.log(`[reporter] conversation in the terminal: ${args.transcript ? 'on' : 'off'}`);
+  const hooks = zcodeHooksState(hookTarget());
+  console.log(`[reporter] ZCode hooks (office messages at the end of a turn): ${hooks.enabled === undefined ? 'ZCode config not found or unreadable' : hooks.events.length === 2 ? `installed, ${hooks.enabled ? 'on' : 'OFF in ZCode (hooks.enabled is false)'}` : 'not installed (node local/reporter.mjs --zcode-hooks)'}`);
   console.log(`[reporter] config file: ${configFile}${fs.existsSync(configFile) ? '' : ' (none)'}`);
   const log = args.log ?? autostartPaths({ home: HOME }).log;
   try {
@@ -479,6 +607,15 @@ async function main() {
   if (args.install) return install(args, configFile);
   if (args.uninstall) return uninstall();
   if (args.status) return status(args, configFile);
+  if (args.zcodeHooks || args.zcodeHooksOff) {
+    const target = hookTarget();
+    const r = args.zcodeHooks ? installZCodeHooks(target) : removeZCodeHooks(target);
+    if (r.changed && r.backup) console.log(`[reporter] ZCode config backed up to ${r.backup}`);
+    const hooks = zcodeHooksState(target);
+    console.log(`[reporter] ZCode hooks ${hooks.events.length ? `installed for ${hooks.events.join(', ')}${hooks.enabled ? '' : ' — but hooks.enabled is false in ZCode, so they will not run'}` : 'not installed'} (${target.configFile})`);
+    if (args.zcodeHooks && hooks.enabled) console.log('[reporter] open ZCode sessions pick the hooks up when they start; sessions that were already open keep going without them');
+    return;
+  }
 
   const home = HOME;
   const adapters = createAdapters({ home, env: { ...fileConfig, ...process.env }, transcript: args.transcript }).filter((a) => a.available());

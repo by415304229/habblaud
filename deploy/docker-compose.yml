@@ -34,8 +34,8 @@ services:
       HABBLAUD_REMOTE_INSECURE_HTTP: "1"
       # 反向代理的地址：它的 X-Forwarded-For / X-Forwarded-Proto 才算数（登录限速用真实客户地址，cookie 带 Secure）
       HABBLAUD_REMOTE_TRUST_PROXY: ${OFFICE_PROXY_IP:-127.0.0.1}
-      # 登录后能做什么。这里只有外部 Agent（ZCode / dsh…），需要的只有「看终端」
-      HABBLAUD_REMOTE_ALLOW: terminal
+      # 登录后能做什么：看终端，以及给各设备上的 Agent 发消息（页面上的输入框；设备上的上报器把消息送进会话）
+      HABBLAUD_REMOTE_ALLOW: terminal,messages
       # 接受各台设备上报的事件和对话
       HABBLAUD_EXTERNAL: "1"
       # 服务器在国内：关掉去 GitHub 查新版本和 Habblaud World（本来也要建了账号才会联网）

@@ -6,7 +6,9 @@
 
 - habblaud 本体只多了一个小补丁，为的是让外部 Agent 也能有终端（见最后一节）；其余没改。
 - 上报器、补丁和服务器部署都在 fork 的 `office` 分支上（`by415304229/habblaud`），上游是 `marmottajr/habblaud`。
-- 上报器**只读**：不改任何 Agent 的文件和配置，不碰任何凭据文件。为了终端，它会读对话内容——读什么、怎么关，见「点开小人看终端」。
+- 上报器**只读**：不改任何 Agent 的文件和配置，不碰登录凭据。两个明说的例外：为了终端，它会读对话内容——读什么、怎么关，见「点开小人看终端」；
+  给 dsh 发消息时会读 dsh 自己记在 `~/.dsh/keeper/dsh-url.txt` 的本机访问令牌，只用来和本机的 dsh 说话，不外传、不打印。
+  另外 `--zcode-hooks` 是你明确运行时才会往 ZCode 的配置里加两个钩子（先备份）。
 - 纯 Node 内置模块，零依赖；需要 Node 22.13 以上。
 
 ## 装到一台设备上（登录就上报）
@@ -29,6 +31,7 @@ node habblaud/local/reporter.mjs --status
 - 一台设备上只会跑一个上报器：再启动一个，新的会让旧的退出（Windows 上停计划任务不会结束 node 子进程，
   全靠这个保证不重复上报、不会有一个拿着旧密钥一直发）。`--status` 里有在跑的那个的 pid。
 - 用量也一起报：会话累计的 token（输入、输出两个数，ZCode 从它的 cli 库读，dsh / Strata 从会话记录读）。没有价格表，所以没有费用。
+- 在办公室里**给 Agent 发消息**也可以了：dsh 装完上报器就能收；ZCode 再跑一次 `node habblaud/local/reporter.mjs --zcode-hooks`（见「在办公室里给 Agent 发消息」）。
 - 上报密钥在服务器上的 `deploy/.env` 里（`OFFICE_TOKEN`）。它不要进任何仓库，也不要写进会同步出去的记忆。
 - 不想让某台设备读、传对话：编辑 `~/.office-reporter.env` 加一行 `REPORT_TRANSCRIPT=0`，再 `--install` 一次。
 - 更新上报器：`git pull` 之后再跑一次 `--install`（会重启它）。
@@ -56,7 +59,7 @@ habblaud 没有中文，而界面语言是按浏览器语言自动选的，中�
 node local/reporter.mjs --once     # 只读一轮，列出在线会话后退出（不发送）
 node local/reporter.mjs --dry-run  # 只打印会发的事件和对话
 node local/reporter.mjs --verbose  # 正常运行，每次发送都打印
-node --test local/test/local.test.mjs local/test/transcript.test.mjs local/test/autostart.test.mjs
+node --test "local/test/*.test.mjs"   # 上报器这一半的测试（服务器那一半用仓库的 npm test）
 ```
 
 配置的优先级：命令行 > 环境变量 > `~/.office-reporter.env`（`--config <文件>` 换一个）。
@@ -93,6 +96,43 @@ node --test local/test/local.test.mjs local/test/transcript.test.mjs local/test/
 
 habblaud 那边把收到的对话存在数据目录下的 `external/<工具>/<会话>.jsonl`，会话离开时删掉；它每次启动会清掉上一次剩下的。
 
+## 在办公室里给 Agent 发消息
+
+登录办公室页面，点开一个 ZCode / dsh 的小人，输入框里打字，Enter 发送（Shift+Enter 换行）。只能发文字：附件会存在服务器上，
+设备上的会话拿不到，所以服务器直接拒收带附件的消息。
+
+输入框开不开，看这台设备的上报器有没有在替这个会话**报到**（每 4 秒一次 `POST /api/external/inbox`，告诉办公室「这台设备还看着这些会话」）。
+报到停了（上报器关了、网断了）输入框就关掉并写明原因。怎么送进会话，每个工具不一样：
+
+| 工具 | 怎么送 | 什么时候到 |
+|---|---|---|
+| dsh | 上报器直接送进会话：本机 dsh 的 RPC（`session/prompt`，`queue` 模式）。地址和令牌读的是 dsh 自己记在 `~/.dsh/keeper/dsh-url.txt` 的启动地址，不改它的文件 | 会话空闲马上开始；忙则等这一轮结束 |
+| ZCode ① | **转交器**：`local/bridge.mjs` + 一个一直开着的 ZCode 会话（标题以 `[office-bridge]` 开头）。脚本挂在办公室的收件箱上，等到一条消息就退出；转交会话被唤醒，用 ZCode 自己的 SendToSession 把它原样送进目标会话，再回报送达 | 几秒之内，**空闲的会话也马上开始** |
+| ZCode ② | **钩子**（`node local/reporter.mjs --zcode-hooks`，会先备份 `~/.zcode/cli/config.json`）：`Stop` 在一轮结束时看一眼收件箱，有消息就让 ZCode 接着做；`UserPromptSubmit` 在你下次发话时把等着的消息带上 | 忙的会话：这一轮结束时；闲的会话：你下次在它里面发话时 |
+| Strata | 这一轮没做（没找到往会话里送东西的接口）：输入框是关着的 | — |
+
+ZCode 的两条路可以同时开：一条消息只会被其中一边取走（办公室那边是「一次一条、送到才算」），转交器不在时钩子就是兜底。
+两个细节：
+
+- 转交会话是一个普通的 ZCode 会话，**新建的会话默认要审批 Bash**：它第一次跑 `bridge.mjs` 时需要你在 ZCode 里点一次批准
+  （能选「总是允许」就选它，之后同样的命令不再问）。没批准之前它什么也不做。
+- 钩子只对**装完之后新开的会话**生效。ZCode 规定一次停止最多听钩子三次，超过的消息不再拦，留到下次发话时带上。
+
+消息在办公室里的样子：「排队中」→「送进会话」→「已送达 ✓」，失败会写明原因。ZCode 的消息在队列里最多等 6 小时（一轮可能很长），
+被取走后 10 分钟内要确认，否则算失败。能发消息的只有登录了办公室页面的人，而且服务器那边要允许
+（`deploy/docker-compose.yml` 里 `HABBLAUD_REMOTE_ALLOW: terminal,messages`）。
+
+## 顶部那张卡：账户额度
+
+| 工具 | 卡片上是什么 | 哪来的 |
+|---|---|---|
+| ZCode | 一根标着 **MCP** 的日额度（每天 1000 次官方 MCP 工具，本地零点刷新） | ZCode 自己的日志 `~/.zcode/v2/logs/<日期>.log`：桌面端差不多每分钟查一次「官方 MCP 额度」并把响应原样记下来，上报器读最后一行。数字多新，卡片就显示多新（30 分钟以上标成旧的） |
+| dsh / Strata | 「没有数据」 | 没有可读的额度 |
+
+**MCP 这根不是模型的套餐额度。** 5 小时 / 每周的模型窗口 ZCode 没有写进日志，只能带着登录令牌去问接口——上报器不解密、不读任何凭据，
+所以这里没有。能接受的话有两条路：给上报器配一个智谱 API Key 去问额度接口（还没写，接口的鉴权格式没核实过），或者你明确同意让上报器用
+ZCode 存在本机的登录令牌（现在没有这么做）。
+
 ## 它怎么判断状态
 
 | 办公室里的样子 | 触发条件 |
@@ -119,12 +159,13 @@ habblaud 没开时上报器不报错，每 5 秒重试；连上后把所有小�
 
 ## 已知限制
 
-- 这些小人在 habblaud 里是「外部 Agent」：**没有会话历史面板、token 统计**，也不能在办公室里批准或发消息。
+- 这些小人在 habblaud 里是「外部 Agent」：**没有会话历史面板**，也不能在办公室里批准（token 和发消息有了，见上面）。
 - 终端里只有上报器开着的那段时间加上启动时补的一段，不是完整历史。
 - **没有「等命令」的爆米花动画**（外部事件只有 6 种，不含这一种），长命令只显示为 ⏳ 气泡。
 - dsh / Strata 的「在线」是按最近活动时间推定的：终端开着但半小时没动，小人也会先离开。
 - ZCode 和 dsh 都是靠读它们的内部数据，版本更新后字段变了会读不到——上报器会降级并在日志里提示，不会崩溃。
-- dsh 的终端只在测试里用真实格式的日志走过，没有对着一个正在跑的 dsh 会话实测过。
+- dsh 的终端只在测试里用真实格式的日志走过，没有对着一个正在跑的 dsh 会话实测过；给 dsh 发消息用的 RPC 核对过它的接口描述和 `session/list`，`session/prompt` 还没对着一个开着的 dsh 会话实测（测的时候本机 dsh 没有开着的会话）。
+- 给 ZCode 发消息 2026-12-23 在本机实测过两条路（外网页面登录后发 → 转交器 → 空闲会话；钩子在一轮结束时送达）。
 - 自启动只在 Windows 上实测过（包括杀掉之后两分钟内自己回来）；macOS（launchd）和 Linux（systemd）的写法是标准的，但没在真机上跑过。
 
 ## 文件
@@ -132,7 +173,15 @@ habblaud 没开时上报器不报错，每 5 秒重试；连上后把所有小�
 | 文件 | 作用 |
 |---|---|
 | `office.mjs` | 本地办公室一键启动（`office.cmd` 是给它的双击入口） |
-| `reporter.mjs` | 主程序：`--install / --status / --uninstall`，以及每秒轮询 → 只把变化发出去 → 心跳 → 传对话 |
+| `reporter.mjs` | 主程序：`--install / --status / --uninstall / --zcode-hooks`，以及每秒轮询 → 只把变化发出去 → 心跳 → 传对话 → 报到并替 dsh 取送消息 → 报额度 |
+| `bridge.mjs` | 给 ZCode 发消息的转交器（脚本这一半）：等办公室里有一条给本机 ZCode 会话的消息，打印出来退出；`--next`、`--ack` 给转交会话用 |
+| `hooks/zcode.mjs` | ZCode 的钩子：一轮结束时（Stop）或你发话时（UserPromptSubmit）把办公室的消息送进会话 |
+| `lib/zcode-hooks.mjs` | 把上面那个钩子加进 ZCode 的配置 / 拿掉（只动 `hooks` 那一块，先备份） |
+| `lib/dsh-rpc.mjs` | 和本机 dsh 说话：读它记下的启动地址和令牌，换会话 cookie，`session/prompt` 送消息 |
+| `lib/office-client.mjs` | 办公室的收件箱 / 回执 / 额度三个接口（转交器和钩子用的那一份） |
+| `lib/plan-usage.mjs` | 从 ZCode 的日志里读最近一条额度响应 |
+| `lib/usage.mjs` | 各家的 token 记法 → 输入 / 输出两个数 |
+| `lib/single-instance.mjs` | 一台设备只跑一个上报器（回环端口占位 + 新的让旧的退出） |
 | `lib/diff.mjs` | 「前后两轮快照」→「事件」的翻译（纯函数） |
 | `lib/transcript.mjs` | 把一段对话写成 habblaud 终端认的格式（Claude Code 的 transcript JSONL），并按上限截短 |
 | `lib/autostart.mjs` | 配置文件的读写，三个平台自启动内容（计划任务 / plist / systemd 单元）的生成 |
@@ -152,6 +201,9 @@ habblaud 的外部 Agent 本来没有对话文件，所以点开小人只会看�
 |---|---|
 | `server/sources/external/source.ts` | 每个会话可以带一个对话文件；`appendTranscript()` 收行；会话结束时删文件；启动时清掉上一次剩下的 |
 | `server/external/http.ts`、`server/http/app.ts`、`server/index.ts` | 新路由的校验和接线；对话文件放在数据目录的 `external/` 下 |
+| `server/external/http.ts`、`server/messages/registry.ts`、`server/http/app.ts`、`server/index.ts` | 发消息：`POST /api/external/inbox`（报到并取走给外部 Agent 的消息）、`/inbox/ack`（回报送达）；消息注册表认外部 Agent，一次一条、送到才算，等的时限更长 |
+| `server/external/http.ts`、`server/sources/external/source.ts`、`shared/types.ts`、`client/src/ui/usage.ts` | 顶部那张卡：`POST /api/external/usage`（设备报上来的额度窗口），窗口可以带一个短标签（如 `MCP`） |
+| `client/src/ui/composer-model.ts`、`client/src/ui/composer.ts`、`shared/locales/*.ts` | 输入框对 ZCode / dsh 的提示和状态文字（没报到、转交器没开、只收文字），等送达的时间更长 |
 
 补丁和这个目录都在 fork 的 `office` 分支上。跟上游同步：
 
