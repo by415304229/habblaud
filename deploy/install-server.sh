@@ -196,6 +196,10 @@ curl -fsS -m 2 "http://127.0.0.1:$MAIN_PORT/api/health" >/dev/null 2>&1 || {
   docker logs --tail 30 "$CONTAINER" >&2 || true
   die "容器起来了但 $MAIN_PORT 端口没有应答。"
 }
+# 终端（看对话）只有 habblaud 确信端口没对外时才开：compose 里漏了 HABBLAUD_BIND 就会是 false，登录后看终端会 403
+curl -fsS -m 2 "http://127.0.0.1:$MAIN_PORT/api/health" | grep -q '"terminal":true' || {
+  die "终端功能没开（健康信息里 terminal 不是 true）：habblaud 认为端口可能对外。检查 compose 里的 HABBLAUD_BIND，看 docker logs $CONTAINER"
+}
 
 # ---------------------------------------------------------------- 自检（模拟反向代理会做的事）
 

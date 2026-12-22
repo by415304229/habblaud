@@ -23,6 +23,9 @@ services:
       - "127.0.0.1:4748:4748"
     environment:
       HABBLAUD_LANG: ${HABBLAUD_LANG:-en}
+      # 终端（看对话）这些功能只在「端口只发布在本机回环上」时才开（server/config.ts 的 terminalOffReason）。
+      # 容器里 HABBLAUD_HOST 得是 0.0.0.0 端口才发布得出去，所以用 HABBLAUD_BIND 告诉它宿主机那一侧绑的是 127.0.0.1
+      HABBLAUD_BIND: "127.0.0.1"
       # 页面走域名访问时必须列出来（habblaud 防域名重绑定）
       HABBLAUD_ALLOWED_HOSTS: ${OFFICE_DOMAIN:?set OFFICE_DOMAIN in deploy/.env}
       # 远程端口的登录（server/http/remote.ts）。密码只存哈希；HTTPS 由反向代理负责，所以这一段是明文 HTTP
