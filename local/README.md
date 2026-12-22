@@ -26,6 +26,9 @@ node habblaud/local/reporter.mjs --status
   密钥不在任何命令行里。
 - 设备名默认用主机名，它在办公室里就是房间名（`C:/Devices/<设备名>`）；想换加 `--device <名字>`。
 - `--status`：装了没、在不在跑、往哪儿报、最近的日志。`--uninstall`：取消自启动（配置文件留着，要删自己删）。
+- 一台设备上只会跑一个上报器：再启动一个，新的会让旧的退出（Windows 上停计划任务不会结束 node 子进程，
+  全靠这个保证不重复上报、不会有一个拿着旧密钥一直发）。`--status` 里有在跑的那个的 pid。
+- 用量也一起报：会话累计的 token（输入、输出两个数，ZCode 从它的 cli 库读，dsh / Strata 从会话记录读）。没有价格表，所以没有费用。
 - 上报密钥在服务器上的 `deploy/.env` 里（`OFFICE_TOKEN`）。它不要进任何仓库，也不要写进会同步出去的记忆。
 - 不想让某台设备读、传对话：编辑 `~/.office-reporter.env` 加一行 `REPORT_TRANSCRIPT=0`，再 `--install` 一次。
 - 更新上报器：`git pull` 之后再跑一次 `--install`（会重启它）。

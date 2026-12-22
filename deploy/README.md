@@ -57,13 +57,28 @@ cd /opt/habblaud-office && sudo bash deploy/install-server.sh
 
 ## 二、1Panel 里建站（一次性）
 
-1. **网站 → 创建网站**：类型选「反向代理」，主域名 `office.by1994.top`，代理地址 `http://127.0.0.1:4748`，创建。
-2. **这个网站 → 配置文件**：把 `deploy/generated/proxy-locations.conf` 的全部内容贴进 `server { }` 里
-   （放在 `include …/proxy/*.conf;` 那一行的前面），保存。
+1. **证书先签**：网站 → 证书 → 申请证书。主域名 `office.by1994.top`；Acme 账户、密钥算法、验证方式、DNS 账户、自动续签用它给的默认值
+   （已有的账户直接用；没有的话先在同一个页面建 Acme 账户和 DNS 账户）。签完列表里多一行、状态「正常」。
+2. **网站 → 创建网站**：类型选「反向代理」，主域名 `office.by1994.top`，代理地址 `http://127.0.0.1:4748`，创建。
+3. **这个网站 → 配置 → 配置文件**：把 `deploy/generated/proxy-locations.conf` 的全部内容贴进 `server { }` 里
+   （放在 `include …/proxy/*.conf;` 那一行的前面），点「保存并重载」。
    这一段是上报器专用的两条规则：没有密钥一律 403；有密钥才改写 Host 转给主端口。
-3. **这个网站 → HTTPS**：申请 Let's Encrypt 证书，开启「强制 HTTPS」。上报器只认有效的 HTTPS 证书。
+   贴完在服务器上核对一遍：`grep -c Bearer deploy/generated/proxy-locations.conf` 要是 2，`grep -c __TOKEN__ …` 要是 0
+   ——两处占位符都必须换成真密钥（2026-12-22 第一次部署时只换成了一处，对话上传一直 403，事件上报却是好的，不容易发现）。
+4. **这个网站 → 配置 → 基本 → HTTPS**：打开「启用 HTTPS」，「签发账户」选 Let's Encrypt 那个账户（默认选的是「存量/自签证书」，
+   所以证书下拉会是空的），证书会自动选中新签的这张；「访问 HTTP 自动跳转到 HTTPS」保持选中，保存。
+5. 验证（在哪台设备上都行）：
 
-然后打开 `https://office.by1994.top`，用安装脚本打印（或 `deploy/.secrets/office-login.txt` 里）的用户名密码登录。
+   ```bash
+   curl -s -o /dev/null -w '%{http_code}\n' https://office.by1994.top/login                      # 200
+   curl -s -o /dev/null -w '%{http_code}\n' https://office.by1994.top/api/snapshot                # 401（没登录）
+   curl -s -o /dev/null -w '%{http_code}\n' -X POST https://office.by1994.top/api/external/events  # 403（没带密钥）
+   ```
+
+然后打开 `https://office.by1994.top`，用安装脚本打印（或 `deploy/.secrets/office-login.txt` 里）的用户名密码登录，点一个小人 → 看终端。
+
+注意：`http://office.by1994.top`（80 端口）在这台服务器上是 1Panel 面板自己的端口，回的是面板的「暂时无法访问」页，和站点无关；
+站点只在 443 上（面板的 HTTP 端口 8080 会 301 到 HTTPS）。
 
 ## 三、每台设备（一次性）
 
@@ -109,12 +124,22 @@ cd habblaud && git pull && node local/reporter.mjs --install
 
 ## 写这套东西时验证到哪一步
 
-**在服务器上真跑过的**（阿里云，Ubuntu，1Panel）：预编译路线 A 全程——传包、`install-server.sh --prebuilt` 选了本机已有的
-`node:22.22.0-slim` 做基底（没往外拉任何镜像）、容器起来（占 24MB 内存）、脚本自检三项全过、两个端口只在 `127.0.0.1` 上。
-用环境变量传密钥和密码、事后换密钥重跑，也都走过。
+**2026-12-22 在服务器上真跑通了整条链路**（阿里云，Ubuntu，1Panel v1.10，OpenResty 是 host 网络）：预编译路线 A——传包、
+`install-server.sh --prebuilt` 用了本机已有的 `node:22.22.0-slim`（没往外拉任何镜像）、容器起来（约 24MB 内存）、脚本自检全过；
+1Panel 里建站、贴规则、DNS 验证签 Let's Encrypt 证书、启用 HTTPS；公网上登录 200 / 未登录 401 / 无密钥 403 / 带密钥 200；
+登录后 `/api/snapshot` 里有各设备报上来的会话和累计 token，`/api/agents/<id>/terminal` 是能读到对话的 SSE 流；
+这台电脑的上报器自己连上并持续上报。之后更新了三次（换密钥、开终端、加用量），每次都是重打包、上传、重跑脚本。
 
-**在本机模拟过的**（没有 Docker）：同样的环境变量起 habblaud，前面放一个按同样规则写的模拟代理——无密钥 403、错密钥 403、对密钥 200；页面没登录 401、跳登录、错密码被拒、伪造 cookie 被拒；登录后能开终端；真实的上报器隔着代理把会话报了上去。
+**路上踩过的坑**（都已修，或者写进了脚本自检）：
+
+- compose 里漏了 `HABBLAUD_BIND`：habblaud 在容器里认为端口可能对外，终端功能整个关着，登录后看终端 403。现在脚本会自检 `terminal: true`。
+- 贴进 1Panel 的规则只替换了一处 `__TOKEN__`，见上面第 3 步。
+- Windows 上「停止计划任务」不结束 node 子进程：重启上报器会留下旧进程，拿着旧密钥一直发（全是 403）还重复上报。
+  现在新实例启动时会请旧实例退出（`local/lib/single-instance.mjs`）。
+
+**在本机模拟过的**（没有 Docker）：同样的环境变量起 habblaud，前面放一个按同样规则写的模拟代理——无密钥 403、错密钥 403、对密钥 200；
+页面没登录 401、跳登录、错密码被拒、伪造 cookie 被拒；登录后能开终端；真实的上报器隔着代理把会话报了上去。
 密码哈希那一步用 habblaud 自己的校验代码验过。
 
-**没验证过的**：从源码构建的路线 B（服务器连不上 GitHub，没法试）；OpenResty 不是 host 网络时 `127.0.0.1:4748` 通不通
-（这台是 host 网络）。哪一步对不上，以 `docker logs habblaud-office` 和 1Panel 的 OpenResty 错误日志为准。
+**没验证过的**：从源码构建的路线 B（服务器连不上 GitHub，没法试）；OpenResty 不是 host 网络时 `127.0.0.1:4748` 通不通。
+哪一步对不上，以 `docker logs habblaud-office` 和 `/opt/1panel/apps/openresty/openresty/www/sites/office.by1994.top/log/` 为准。
