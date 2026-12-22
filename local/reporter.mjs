@@ -27,6 +27,7 @@ import { fileURLToPath } from 'node:url';
 import { createDshAdapter } from './adapters/dsh.mjs';
 import { createZCodeAdapter } from './adapters/zcode.mjs';
 import { diffEvents, heartbeatEvents } from './lib/diff.mjs';
+import { LOCK_PORTS, claimSingleInstance, lockFileFor, runningInstance } from './lib/single-instance.mjs';
 import {
   LABEL,
   TASK_NAME,
@@ -438,6 +439,8 @@ function autostartState() {
 function status(args, configFile) {
   const st = autostartState();
   console.log(`[reporter] autostart: ${st.installed ? 'installed' : 'not installed'}${st.running === undefined ? '' : st.running ? ', running' : ', not running'}${st.detail ? ` (${st.detail})` : ''}`);
+  const running = runningInstance(lockFileFor(HOME));
+  console.log(`[reporter] running reporter: ${running ? `pid ${running.pid} (since ${running.since})` : 'none found'}`);
   console.log(`[reporter] reports to: ${args.url ?? `(the local habblaud, port ${args.port})`}`);
   console.log(`[reporter] token: ${args.token ? `set (${args.token.length} chars)` : 'not set'}`);
   console.log(`[reporter] device: ${args.device ?? `${os.hostname()} (hostname)`}`);
@@ -501,6 +504,16 @@ async function main() {
       for (const s of snaps) console.log(`  ${describe(s)}  →  ${s.cwd}${room}`);
     }
     return;
+  }
+  // 一台设备上只跑一个上报器：新实例让旧的退出再占上（Windows 上停计划任务不会结束 node 子进程，
+  // 旧的会一直跑下去，手里可能还是过期的密钥）。--once / --dry-run 只是看一眼，不抢。
+  if (!args.dryRun) {
+    const lock = await claimSingleInstance({
+      port: args.url ? LOCK_PORTS.remote : LOCK_PORTS.local,
+      lockFile: lockFileFor(HOME),
+      log: (m) => log(`[reporter] ${m}`),
+    });
+    if (lock.detail) log(`[reporter] ${lock.detail}`);
   }
   const where = args.url ? new URL(args.url).host : `port ${args.port}`;
   const as = remote.device ? ` as device "${remote.device}"` : '';
