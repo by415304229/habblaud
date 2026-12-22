@@ -8,7 +8,7 @@
                   ├──────────────▶│ 1Panel 反向代理 │─────────────▶│   habblaud   │
 浏览器 ───────────┘   HTTPS + 登录 │ (OpenResty)    │ 本机端口 4747 │  (容器，不对外) │
                                   └──────────────┘◀─────────────└──────────────┘
-                                      只在 /api/external/events 和 /api/external/transcript 上校验密钥，
+                                      只在整段 /api/external/ 前缀上校验密钥（事件、对话、消息的报到和回执、额度），
                                       把 Host 改写成 127.0.0.1:4747 再转给主端口（habblaud 只认「本机来的」）
 ```
 
@@ -77,6 +77,8 @@ cd /opt/habblaud-office && sudo bash deploy/install-server.sh
    ```
 
 然后打开 `https://office.by1994.top`，用安装脚本打印（或 `deploy/.secrets/office-login.txt` 里）的用户名密码登录，点一个小人 → 看终端。
+点一个 ZCode / dsh 的小人，输入框里打字就能给它发消息（dsh 装完上报器就行；ZCode 还要装钩子或开着转交会话，
+见 `local/README.md` 的「在办公室里给 Agent 发消息」）。
 
 注意：`http://office.by1994.top`（80 端口）在这台服务器上是 1Panel 面板自己的端口，回的是面板的「暂时无法访问」页，和站点无关；
 站点只在 443 上（面板的 HTTP 端口 8080 会 301 到 HTTPS）。
@@ -130,6 +132,12 @@ cd habblaud && git pull && node local/reporter.mjs --install
 1Panel 里建站、贴规则、DNS 验证签 Let's Encrypt 证书、启用 HTTPS；公网上登录 200 / 未登录 401 / 无密钥 403 / 带密钥 200；
 登录后 `/api/snapshot` 里有各设备报上来的会话和累计 token，`/api/agents/<id>/terminal` 是能读到对话的 SSE 流；
 这台电脑的上报器自己连上并持续上报。之后更新了三次（换密钥、开终端、加用量），每次都是重打包、上传、重跑脚本。
+
+**2026-12-23 加了「在办公室里给 Agent 发消息」**：`HABBLAUD_REMOTE_ALLOW` 从 `terminal` 改成 `terminal,messages`（compose 里，
+重跑脚本后生效），容器环境里核对过；公网登录后 `/api/access` 的 `messages: true`；通过代理用密钥调 `/api/external/inbox`、`/inbox/ack`、
+`/usage` 都通（代理规则本来就是整段前缀，没再动 1Panel）。在公网页面登录后给一个空闲的 ZCode 会话发消息，几秒后状态变成
+`delivered`，会话里收到了原文；另一条在一轮结束时由钩子送进去，也是 `delivered`。顶部那张卡上 ZCode 账户有了额度窗口。
+细节和每个工具怎么送在 `local/README.md`。
 
 **路上踩过的坑**（都已修，或者写进了脚本自检）：
 
