@@ -58,6 +58,19 @@ export const ERR_CODEX_SLOW = tr('o Codex demorou demais com as mensagens anteri
 export const ERR_CODEX_NOT_CONFIRMED = tr('o auxiliar do Codex não confirmou a entrega');
 export const ERR_CODEX_HOME = tr('a pasta da conta do Codex deste agente é desconhecida');
 export const ERR_CODEX_REFUSED = tr('o codex queue não aceitou a mensagem');
+export const ERR_EXTERNAL_UNAVAILABLE = tr('o dispositivo deste agente não está conectado: o reporter do escritório (local/reporter.mjs) está rodando nele?');
+export const ERR_EXTERNAL_NOT_FETCHED = tr('o dispositivo do agente não buscou a mensagem a tempo (o reporter está rodando nele? a sessão está aberta?)');
+export const ERR_EXTERNAL_NOT_CONFIRMED = tr('o dispositivo não confirmou a entrega');
+/**
+ * Mensagem na fila de um agente externo (ZCode, dsh…): espera muito mais. Quem a busca é o dispositivo do agente —
+ * direto (o reporter entrega na sessão) ou no fim do turno (o gancho de Stop do ZCode) —, e o turno pode ser longo.
+ */
+export const EXTERNAL_QUEUED_TIMEOUT_MS = 6 * 60 * 60_000;
+/**
+ * Buscada pelo dispositivo de um agente externo e ainda sem confirmação: também espera mais. O entregador do ZCode é
+ * uma sessão do próprio ZCode (ela encaminha a mensagem para a sessão certa), e um turno dela pode levar alguns minutos.
+ */
+export const EXTERNAL_SENT_TIMEOUT_MS = 10 * 60_000;
 
 const ERROR_MAX = 300;
 const ID_MAX = 300;
@@ -141,6 +154,8 @@ interface Entry {
   /** Mensagem a um agente do Codex: sai pelo entregador do Codex ('node' = o servidor rodou; 'bridge' = o auxiliar). */
   codex?: true;
   via?: 'node' | 'bridge';
+  /** Mensagem a um agente externo (ZCode, dsh…): sai pelo entregador do dispositivo dele (externalPoll/externalAck). */
+  external?: true;
   /** Falhou por falta de confirmação: uma confirmação atrasada ainda corrige a situação. */
   late?: boolean;
   /** Os anexos ainda estão sendo gravados no computador: a mensagem espera na fila, sem sair para a sessão. */
@@ -157,6 +172,26 @@ function shortStr(v: unknown, max: number): string | undefined {
   return typeof v === 'string' && v.trim() && v.length <= max ? v.trim() : undefined;
 }
 
+/** Quantas sessões uma rodada do entregador externo cobre (uma tem um punhado). */
+const SESSIONS_MAX = 200;
+
+/** A lista de ids de sessão de uma rodada externa (`sessions`); undefined se falta ou veio fora do formato. */
+function sessionsOf(v: unknown): string[] | undefined {
+  if (!Array.isArray(v) || !v.length || v.length > SESSIONS_MAX) return undefined;
+  const out: string[] = [];
+  for (const s of v) {
+    const id = shortStr(s, ID_MAX);
+    if (!id) return undefined;
+    if (!out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
+/** Mensagem entregue ao entregador de um agente externo: de que sessão ela é (a rodada cobre várias). */
+export interface ExternalInboxMessage extends InboxMessage {
+  session: string;
+}
+
 /** Agente que ainda está no escritório (não saiu nem concluiu). */
 function present(a: AgentInfo | undefined): a is AgentInfo {
   return !!a && a.status !== 'offline' && a.status !== 'done';
@@ -166,14 +201,17 @@ const isFinal = (e: Entry) => e.msg.status === 'delivered' || e.msg.status === '
 
 /**
  * Por que o agente não recebe mensagens agora (undefined = recebe). `reachable`: a sessão tem o plugin conectado (ou,
- * no Codex, há entregador).
+ * no Codex, há entregador; num agente externo, o dispositivo dele está reportado e em contato).
  */
 function unavailableReason(a: AgentInfo, reachable: boolean): string | undefined {
-  if (a.provider === 'external') return tr('agentes externos não recebem mensagens pelo escritório');
   if (a.provider === 'grok') return tr('o Grok Build não recebe mensagens pelo escritório');
   if (a.kind !== 'main') return tr('subagentes não recebem mensagens: mande para o agente principal');
   if (!present(a)) return tr('o agente já saiu do escritório');
-  if (!reachable) return a.provider === 'codex' ? ERR_CODEX_UNAVAILABLE : tr('a sessão não está com o plugin habblaud-mensagens conectado (npm run mod:install)');
+  if (!reachable) {
+    if (a.provider === 'codex') return ERR_CODEX_UNAVAILABLE;
+    if (a.provider === 'external') return ERR_EXTERNAL_UNAVAILABLE;
+    return tr('a sessão não está com o plugin habblaud-mensagens conectado (npm run mod:install)');
+  }
   return undefined;
 }
 
@@ -319,9 +357,14 @@ export class MessageRegistry {
     const reason = unavailableReason(agent, real ? this.canMessage(agentId) : demo!.canMessage === true);
     if (reason) return { error: 'unavailable', reason };
     // Comando de painel do Claude Code: abriria um menu no terminal da sessão, longe de quem mandou (o texto fica na
-    // caixa). No Codex não há comandos de barra por aqui: o texto vai como mensagem comum.
-    const panel = agent.provider === 'codex' ? undefined : panelCommandReason(text, this.commandSource(agentId, text));
-    if (panel) return { error: 'unavailable', reason: panel };
+    // caixa). No Codex não há comandos de barra por aqui: o texto vai como mensagem comum. Num agente externo também
+    // não: o dispositivo entrega o texto na sessão (ZCode, dsh…), e anexos não vão (ficariam no servidor).
+    const plain = agent.provider === 'codex' || agent.provider === 'external';
+    if (!plain) {
+      const panel = panelCommandReason(text, this.commandSource(agentId, text));
+      if (panel) return { error: 'unavailable', reason: panel };
+    }
+    if (agent.provider === 'external' && attachments.length) return { error: 'unavailable', reason: tr('anexos não vão para agentes externos (ZCode, dsh…): mande só texto') };
     let open = 0;
     for (const e of this.messages.values()) if (e.msg.agentId === agentId && !isFinal(e)) open++;
     if (open >= MAX_OPEN) return { error: 'too-many' };
@@ -340,6 +383,7 @@ export class MessageRegistry {
     const entry: Entry = { msg: { id, agentId, status: 'queued', createdAt: now, updatedAt: now }, text, activity: describeMessage(text), target: agent.sessionId };
     if (demo) entry.demo = true;
     else if (real?.provider === 'codex') entry.codex = true;
+    else if (real?.provider === 'external') entry.external = true;
     this.messages.set(id, entry);
     const out = { ...entry.msg };
     if (files.length) this.attach(entry, files);
@@ -375,13 +419,69 @@ export class MessageRegistry {
     const out: InboxMessage[] = [];
     for (const e of this.messages.values()) {
       if (out.length >= INBOX_BATCH) break;
-      if (e.demo || e.codex || e.preparing || e.msg.agentId !== agent.id || e.msg.status !== 'queued' || e.target !== session) continue;
+      if (e.demo || e.codex || e.external || e.preparing || e.msg.agentId !== agent.id || e.msg.status !== 'queued' || e.target !== session) continue;
       this.setStatus(e, 'sent', now);
       e.session = session;
       e.sentAt = now;
       out.push({ id: e.msg.id, text: e.text });
     }
     return out;
+  }
+
+  /**
+   * Rodada do entregador de um agente externo (o reporter no dispositivo dele, o entregador do ZCode ou o gancho de
+   * fim de turno dele): marca a presença do dispositivo e, sem `fetch: false`, entrega a próxima mensagem de cada
+   * sessão (uma por vez e por sessão, só quando a anterior já foi confirmada), marcando-a `sent`. `{tool, sessions:
+   * [ids], fetch?}` — uma rodada cobre todas as sessões da ferramenta que o dispositivo vê; só acha os agentes que o
+   * próprio dispositivo reportou com esse tool e essas sessões. Corpo inválido: lança InvalidRequest.
+   */
+  externalPoll(raw: unknown): ExternalInboxMessage[] {
+    const r = rec(raw);
+    const tool = shortStr(r?.tool, 32);
+    const sessions = sessionsOf(r?.sessions);
+    if (!r || !tool || !sessions) throw new InvalidRequest('esperado {tool, sessions, fetch?}');
+    if (r.fetch !== undefined && typeof r.fetch !== 'boolean') throw new InvalidRequest('fetch precisa ser true ou false');
+    const now = this.now();
+    const out: ExternalInboxMessage[] = [];
+    let dirty = false;
+    for (const session of sessions) {
+      const agent = this.externalAgent(tool, session);
+      if (!agent) continue;
+      if (!this.canMessage(agent.id)) dirty = true;
+      this.seen.set(agent.id, now);
+      if (r.fetch === false) continue;
+      for (const e of this.messages.values()) {
+        if (e.msg.agentId !== agent.id) continue;
+        if (e.msg.status === 'sent' && e.session === session) break;
+        if (e.demo || e.codex || !e.external || e.preparing || e.msg.status !== 'queued' || e.target !== session) continue;
+        this.setStatus(e, 'sent', now);
+        e.session = session;
+        e.sentAt = now;
+        out.push({ id: e.msg.id, session, text: e.text });
+        break;
+      }
+    }
+    // Só a mudança de presença mexe no snapshot (a rodada se repete a cada poucos segundos).
+    if (dirty) this.opts.office.markDirty();
+    return out;
+  }
+
+  /**
+   * Confirmação do entregador externo: `sent` → `delivered` (entrou na sessão) ou `failed` (com o motivo). Só vale
+   * para as mensagens que ele buscou desta sessão; a atrasada ainda corrige a situação, como no plugin.
+   */
+  externalAck(raw: unknown): void {
+    const r = rec(raw);
+    const session = shortStr(r?.session, ID_MAX);
+    if (!r || !session || !Array.isArray(r.results)) throw new InvalidRequest('esperado {tool, session, results: [{id, ok, error?}]}');
+    const now = this.now();
+    for (const x of ackResults(r)) {
+      const e = this.messages.get(x.id);
+      if (!e || !e.external || e.session !== session) continue;
+      if (e.msg.status !== 'sent' && !(e.msg.status === 'failed' && e.late)) continue;
+      if (x.ok) this.finish(e, 'delivered', now);
+      else this.fail(e, now, x.error ?? ERR_REFUSED);
+    }
   }
 
   /**
@@ -424,7 +524,7 @@ export class MessageRegistry {
     const now = this.now();
     for (const x of ackResults(r)) {
       const e = this.messages.get(x.id);
-      if (!e || e.demo || e.codex || e.session !== session) continue;
+      if (!e || e.demo || e.codex || e.external || e.session !== session) continue;
       if (e.msg.status !== 'sent' && !(e.msg.status === 'failed' && e.late)) continue;
       if (x.ok) this.finish(e, 'delivered', now);
       else this.fail(e, now, x.error ?? ERR_REFUSED);
@@ -500,10 +600,10 @@ export class MessageRegistry {
       const a = this.opts.office.get(e.msg.agentId);
       if (!present(a)) this.fail(e, now, ERR_GONE);
       else if (e.msg.status === 'queued' && a.sessionId !== e.target) this.fail(e, now, ERR_SESSION_CHANGED);
-      else if (e.msg.status === 'queued' && now - e.msg.createdAt >= this.queuedTimeoutMs) {
-        this.fail(e, now, !e.codex ? ERR_NOT_FETCHED : this.opts.codex?.run ? ERR_CODEX_SLOW : ERR_CODEX_NOT_FETCHED);
-      } else if (e.msg.status === 'sent' && now - (e.sentAt ?? now) >= this.sentTimeoutMs) {
-        this.fail(e, now, e.codex ? ERR_CODEX_NOT_CONFIRMED : ERR_NOT_CONFIRMED);
+      else if (e.msg.status === 'queued' && now - e.msg.createdAt >= (e.external ? EXTERNAL_QUEUED_TIMEOUT_MS : this.queuedTimeoutMs)) {
+        this.fail(e, now, e.external ? ERR_EXTERNAL_NOT_FETCHED : !e.codex ? ERR_NOT_FETCHED : this.opts.codex?.run ? ERR_CODEX_SLOW : ERR_CODEX_NOT_FETCHED);
+      } else if (e.msg.status === 'sent' && now - (e.sentAt ?? now) >= (e.external ? EXTERNAL_SENT_TIMEOUT_MS : this.sentTimeoutMs)) {
+        this.fail(e, now, e.external ? ERR_EXTERNAL_NOT_CONFIRMED : e.codex ? ERR_CODEX_NOT_CONFIRMED : ERR_NOT_CONFIRMED);
         e.late = true;
       }
     }
@@ -529,6 +629,13 @@ export class MessageRegistry {
     return this.opts.office
       .list()
       .find((a) => a.kind === 'main' && (a.provider ?? 'claude') === 'claude' && a.sessionId === session && (!account || a.account === account) && present(a));
+  }
+
+  /** O agente principal externo desta sessão, como o dispositivo o reportou (`tool` = o slug dos eventos, ex.: "zcode"). */
+  private externalAgent(tool: string, session: string): AgentInfo | undefined {
+    return this.opts.office
+      .list()
+      .find((a) => a.kind === 'main' && a.provider === 'external' && a.sessionId === session && present(a) && (a.account === tool || a.account === `external:${tool}`));
   }
 
   /**

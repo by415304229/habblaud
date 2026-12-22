@@ -11,10 +11,15 @@ import {
   COMMAND_DESCRIPTION_MAX,
   COMMANDS_MAX,
   ERR_GONE,
+  ERR_EXTERNAL_NOT_CONFIRMED,
+  ERR_EXTERNAL_NOT_FETCHED,
+  ERR_EXTERNAL_UNAVAILABLE,
   ERR_NOT_CONFIRMED,
   ERR_NOT_FETCHED,
   ERR_REFUSED,
   ERR_SESSION_CHANGED,
+  EXTERNAL_QUEUED_TIMEOUT_MS,
+  EXTERNAL_SENT_TIMEOUT_MS,
   INBOX_BATCH,
   KEEP_MS,
   MAX_OPEN,
@@ -32,6 +37,8 @@ const MAIN = 'acc:1';
 const SESSION = 'sess-1';
 const OTHER = 'acc:2';
 const SUB = `${SESSION}:a1b2c3`;
+/** Agente externo (como local/reporter.mjs reporta um ZCode): conta = o slug da ferramenta. */
+const EXT = 'zcode:s1';
 
 function setup() {
   let now = 1_000_000;
@@ -49,6 +56,7 @@ function setup() {
   });
   office.addMain({ id: MAIN, account: 'acc', sessionId: SESSION, cwd: '/p/loja', role: 'Agente principal', startedAt: 0, status: 'idle' });
   office.addMain({ id: OTHER, account: 'acc', sessionId: 'sess-2', cwd: '/p/api', role: 'Agente principal', startedAt: 0, status: 'idle' });
+  office.addMain({ id: EXT, provider: 'external', account: 'zcode', sessionId: 'z1', cwd: '/p/zcode', role: 'ZCode', startedAt: 0, status: 'working' });
   registry = new MessageRegistry({
     office,
     demoAgent: (id) => office.demoAgent(id),
@@ -313,6 +321,112 @@ describe('MessageRegistry: prazos e limpeza', () => {
     registry.tick();
     expect(registry.get(id)).toBeUndefined();
     expect(registry.size).toBe(0);
+  });
+});
+
+describe('MessageRegistry: agentes externos (ZCode, dsh…: entrega pelo dispositivo)', () => {
+  const poll = (fetch = true) => ({ tool: 'zcode', sessions: ['z1'], fetch });
+
+  it('o dispositivo marca presença (fetch: false) e a mensagem só é aceita com ele em contato', () => {
+    const { office, registry, clock } = setup();
+    expect(registry.send({ agentId: EXT, text: 'oi' })).toEqual({ error: 'unavailable', reason: ERR_EXTERNAL_UNAVAILABLE });
+    expect(snapAgent(office, EXT)?.canMessage).toBeUndefined();
+
+    expect(registry.externalPoll(poll(false))).toEqual([]);
+    expect(registry.canMessage(EXT)).toBe(true);
+    expect(registry.reachable()).toEqual(new Set([EXT]));
+    expect(snapAgent(office, EXT)?.canMessage).toBe(true);
+    expect(snapAgent(office, MAIN)?.canMessage).toBeUndefined();
+
+    // Outra ferramenta ou outra sessão: nenhuma presença. (Uma rodada cobre todas as sessões que o dispositivo vê.)
+    registry.tick();
+    clock.advance(PRESENCE_MS);
+    expect(registry.externalPoll({ tool: 'dsh', sessions: ['z1'], fetch: false })).toEqual([]);
+    expect(registry.externalPoll({ tool: 'zcode', sessions: ['outra', 'z1', 'outra'], fetch: false })).toEqual([]);
+    expect(registry.canMessage(EXT)).toBe(true);
+    clock.advance(PRESENCE_MS);
+    expect(registry.externalPoll({ tool: 'zcode', sessions: ['outra'], fetch: false })).toEqual([]);
+    expect(registry.canMessage(EXT)).toBe(false);
+    for (const bad of [null, {}, { tool: 'zcode' }, { tool: 'zcode', sessions: [] }, { tool: 'zcode', sessions: 'z1' }, { tool: 'zcode', sessions: [42] }, poll('sim')]) {
+      expect(() => registry.externalPoll(bad as never)).toThrow();
+    }
+  });
+
+  it('uma rodada de várias sessões devolve a próxima mensagem de cada uma, dizendo de qual ela é', () => {
+    const { office, registry } = setup();
+    office.addMain({ id: 'zcode:z2', provider: 'external', account: 'zcode', sessionId: 'z2', cwd: '/p/zcode', role: 'ZCode', startedAt: 0, status: 'idle' });
+    registry.externalPoll({ tool: 'zcode', sessions: ['z1', 'z2', 'nao-esta'], fetch: false });
+    const a = sent(registry.send({ agentId: EXT, text: 'para a primeira' }));
+    const b = sent(registry.send({ agentId: 'zcode:z2', text: 'para a segunda' }));
+    expect(registry.externalPoll({ tool: 'zcode', sessions: ['z1', 'z2', 'nao-esta'], fetch: true })).toEqual([
+      { id: a, session: 'z1', text: 'para a primeira' },
+      { id: b, session: 'z2', text: 'para a segunda' },
+    ]);
+    expect(registry.externalPoll({ tool: 'zcode', sessions: ['z1', 'z2'] })).toEqual([]);
+  });
+
+  it('sem fetch: a mensagem fica na fila; com fetch: sai uma por vez (a próxima só depois da confirmação) e a confirmação entrega ou falha', () => {
+    const { office, registry, clock } = setup();
+    registry.externalPoll(poll(false));
+    const a = sent(registry.send({ agentId: EXT, text: 'rode os testes' }));
+    const b = sent(registry.send({ agentId: EXT, text: 'e depois o commit' }));
+    expect(registry.externalPoll(poll(false))).toEqual([]);
+    expect(registry.get(a)?.status).toBe('queued');
+
+    expect(registry.externalPoll(poll())).toEqual([{ id: a, session: 'z1', text: 'rode os testes' }]);
+    expect(registry.get(a)?.status).toBe('sent');
+    expect(registry.externalPoll(poll())).toEqual([]);
+    expect(registry.get(b)?.status).toBe('queued');
+    // A confirmação de outra sessão (ou pelo caminho do plugin) não vale.
+    registry.externalAck({ tool: 'zcode', session: 'outra', results: [{ id: a, ok: true }] });
+    registry.ack({ session: 'z1', results: [{ id: a, ok: true }] });
+    expect(registry.get(a)?.status).toBe('sent');
+    for (const bad of [null, {}, { tool: 'zcode', session: 'z1' }]) expect(() => registry.externalAck(bad)).toThrow();
+
+    registry.externalAck({ tool: 'zcode', session: 'z1', results: [{ id: a, ok: true }] });
+    expect(registry.get(a)?.status).toBe('delivered');
+    expect(registry.externalPoll(poll())).toEqual([{ id: b, session: 'z1', text: 'e depois o commit' }]);
+    registry.externalAck({ tool: 'zcode', session: 'z1', results: [{ id: b, ok: false, error: 'a sessão fechou' }] });
+    expect(registry.get(b)).toMatchObject({ status: 'failed', error: 'a sessão fechou' });
+    expect(office.commit().feed.map((f) => f.activity.detail)).toEqual(['rode os testes']);
+  });
+
+  it('prazos maiores: na fila até 6 h, buscada sem confirmação até 10 min; confirmação atrasada ainda entrega', () => {
+    const { registry, clock } = setup();
+    registry.externalPoll(poll(false));
+    const a = sent(registry.send({ agentId: EXT, text: 'a' }));
+    registry.externalPoll(poll(false));
+    clock.advance(QUEUED_TIMEOUT_MS * 10);
+    registry.externalPoll(poll(false));
+    registry.tick();
+    expect(registry.get(a)?.status).toBe('queued');
+    clock.advance(EXTERNAL_QUEUED_TIMEOUT_MS - QUEUED_TIMEOUT_MS * 10);
+    registry.externalPoll(poll(false));
+    registry.tick();
+    expect(registry.get(a)).toMatchObject({ status: 'failed', error: ERR_EXTERNAL_NOT_FETCHED });
+
+    const b = sent(registry.send({ agentId: EXT, text: 'b' }));
+    registry.externalPoll(poll());
+    clock.advance(SENT_TIMEOUT_MS * 10);
+    registry.externalPoll(poll(false));
+    registry.tick();
+    expect(registry.get(b)?.status).toBe('sent');
+    clock.advance(EXTERNAL_SENT_TIMEOUT_MS - SENT_TIMEOUT_MS * 10);
+    registry.externalPoll(poll(false));
+    registry.tick();
+    expect(registry.get(b)).toMatchObject({ status: 'failed', error: ERR_EXTERNAL_NOT_CONFIRMED });
+    registry.externalAck({ tool: 'zcode', session: 'z1', results: [{ id: b, ok: true }] });
+    expect(registry.get(b)?.status).toBe('delivered');
+  });
+
+  it('o agente que sai: as mensagens falham; comando de barra passa como texto; anexo é recusado', () => {
+    const { office, registry } = setup();
+    registry.externalPoll(poll(false));
+    expect(registry.send({ agentId: EXT, text: '/compact' })).toMatchObject({ message: { status: 'queued' } });
+    expect(registry.send({ agentId: EXT, text: 'olha isso', attachments: ['f-1'] })).toEqual({ error: 'unavailable', reason: expect.stringMatching(/anexos/) });
+    office.closeMain(EXT);
+    registry.tick();
+    expect(registry.send({ agentId: EXT, text: 'oi' })).toMatchObject({ error: 'unavailable', reason: expect.stringMatching(/saiu/) });
   });
 });
 

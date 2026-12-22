@@ -11,6 +11,10 @@ import { tr } from '../../../shared/i18n';
 export const PLUGIN_HINT = tr('Para mandar mensagens daqui: npm run mod:install (plugin habblaud-mensagens)');
 /** A mesma dica para um agente do Codex sem entregador (no modo Node o próprio servidor entrega). */
 export const CODEX_BRIDGE_HINT = tr('Para mandar mensagens ao Codex: com o Habblaud no Docker, deixe npm run codex:bridge rodando; no modo Node funciona sozinho');
+/** A mesma dica para um agente externo (ZCode, dsh…) cujo dispositivo não está em contato: o reporter é quem entrega. */
+export const EXTERNAL_HINT = tr('Para mandar mensagens a este agente: o reporter do escritório (node local/reporter.mjs --install) precisa estar rodando no dispositivo dele');
+/** Recurso desligado no servidor para um agente externo. */
+export const EXTERNAL_OFF = tr('Para responder a este agente: ligue as mensagens no servidor do Habblaud (HABBLAUD_MESSAGES)');
 
 /**
  * - ready: dá para mandar (principal com o plugin conectado, recurso ligado, página local);
@@ -34,9 +38,10 @@ export function composerMode(agent: AgentInfo | undefined, env: ComposerEnv): Co
   if (!agent || agent.status === 'offline' || agent.status === 'done') return { kind: 'off', text: tr('Sessão encerrada') };
   if (agent.provider === 'grok') return { kind: 'off', text: tr('O Grok Build não recebe mensagens pelo escritório: escreva no terminal do grok') };
   const codex = agent.provider === 'codex';
-  if (!env.enabled) return { kind: 'off', text: codex ? tr('Para responder, use o Codex') : tr('Para responder, use o terminal do Claude Code') };
+  const external = agent.provider === 'external';
+  if (!env.enabled) return { kind: 'off', text: external ? EXTERNAL_OFF : codex ? tr('Para responder, use o Codex') : tr('Para responder, use o terminal do Claude Code') };
   if (!env.local) return { kind: 'off', text: tr('Para mandar mensagens por aqui, abra o Habblaud por http://localhost (ou 127.0.0.1)') };
-  if (!agent.canMessage) return { kind: 'hint', text: codex ? CODEX_BRIDGE_HINT : PLUGIN_HINT };
+  if (!agent.canMessage) return { kind: 'hint', text: codex ? CODEX_BRIDGE_HINT : external ? EXTERNAL_HINT : PLUGIN_HINT };
   return { kind: 'ready' };
 }
 
@@ -44,7 +49,9 @@ export function composerMode(agent: AgentInfo | undefined, env: ComposerEnv): Co
 export function composerTip(provider: Provider = 'claude'): string {
   return provider === 'codex'
     ? tr('Entra na fila da sessão e vira o próximo prompt quando o Codex terminar o que está fazendo. Enter manda; Shift+Enter quebra a linha.')
-    : tr('Entra na sessão como se você tivesse digitado. Enter manda; Shift+Enter quebra a linha.');
+    : provider === 'external'
+      ? tr('O dispositivo do agente entrega na sessão dele (com o agente ocupado, quando ele terminar o turno). Só texto, sem anexos. Enter manda; Shift+Enter quebra a linha.')
+      : tr('Entra na sessão como se você tivesse digitado. Enter manda; Shift+Enter quebra a linha.');
 }
 
 /** Dica dos anexos (gravados no computador da sessão; a mensagem leva os caminhos). */
@@ -252,9 +259,19 @@ export function sendStatusText(s: SendState | undefined, now: number, provider: 
 
 /** Consulta da entrega: o servidor leva até ~90 s para desistir (60 s na fila + 30 s sem confirmação). */
 export const POLL_LIMIT_MS = 120_000;
+/**
+ * Agente externo (ZCode, dsh…): mais tempo. Quem entrega é o dispositivo do agente, e a mensagem pode esperar lá
+ * alguns minutos (o entregador do ZCode é uma sessão do próprio ZCode, que precisa de um turno para encaminhar).
+ */
+export const EXTERNAL_POLL_LIMIT_MS = 10 * 60_000;
+
+export function pollLimitMs(provider: Provider | undefined): number {
+  return provider === 'external' ? EXTERNAL_POLL_LIMIT_MS : POLL_LIMIT_MS;
+}
 
 /** Espera até a próxima consulta: rápida no começo (a sessão busca a cada 2 s), mais espaçada depois. */
-export function pollDelay(elapsed: number): number {
+export function pollDelay(elapsed: number, provider?: Provider): number {
+  if (provider === 'external') return elapsed < 10_000 ? 1_000 : 5_000;
   if (elapsed < 10_000) return 700;
   if (elapsed < 40_000) return 1_500;
   return 3_000;
@@ -263,9 +280,10 @@ export function pollDelay(elapsed: number): number {
 export const LOST_ERROR = tr('o Habblaud não conhece mais esta mensagem (ele reiniciou?)');
 export const TIMEOUT_ERROR = tr('sem notícia da entrega: confira no terminal do Claude Code');
 export const CODEX_TIMEOUT_ERROR = tr('sem notícia da entrega: confira no Codex');
+export const EXTERNAL_TIMEOUT_ERROR = tr('sem notícia da entrega: confira no dispositivo do agente (o reporter do escritório está rodando nele?)');
 export const OFFLINE_ERROR = tr('não foi possível falar com o Habblaud');
 
 /** Prazo da consulta acabou sem notícia: onde conferir. */
 export function timeoutError(provider: Provider = 'claude'): string {
-  return provider === 'codex' ? CODEX_TIMEOUT_ERROR : TIMEOUT_ERROR;
+  return provider === 'codex' ? CODEX_TIMEOUT_ERROR : provider === 'external' ? EXTERNAL_TIMEOUT_ERROR : TIMEOUT_ERROR;
 }

@@ -3874,7 +3874,6 @@ export const FR: Readonly<Record<string, string>> = {
   "active_sessions.json ilegível": "active_sessions.json illisible",
   "aceitos em POST /api/external/events (scripts/agent-event.mjs)": "acceptés sur POST /api/external/events (scripts/agent-event.mjs)",
   "desligados (HABBLAUD_EXTERNAL=0)": "désactivés (HABBLAUD_EXTERNAL=0)",
-  "agentes externos não recebem mensagens pelo escritório": "les agents externes ne reçoivent pas de messages depuis le bureau",
   "o primeiro evento de uma sessão precisa do cwd (a pasta do projeto)": "le premier événement d'une session doit avoir cwd (le dossier du projet)",
   "activity precisa de text (ou de toolName)": "activity doit avoir text (ou toolName)",
   "responder no {0}": "répondre dans {0}",

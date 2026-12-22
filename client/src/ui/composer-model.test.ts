@@ -17,6 +17,10 @@ import {
   composerTip,
   DELIVERED_SHOW_MS,
   enterSends,
+  EXTERNAL_HINT,
+  EXTERNAL_OFF,
+  EXTERNAL_POLL_LIMIT_MS,
+  EXTERNAL_TIMEOUT_ERROR,
   fileBadge,
   fileOptions,
   isSettled,
@@ -25,6 +29,8 @@ import {
   messageText,
   PLUGIN_HINT,
   pollDelay,
+  pollLimitMs,
+  POLL_LIMIT_MS,
   sendStatusText,
   timeoutError,
   TIMEOUT_ERROR,
@@ -134,6 +140,26 @@ describe('caixa de mensagem (peças puras)', () => {
     expect(composerTip('codex')).toMatch(/^Entra na fila da sessão e vira o próximo prompt quando o Codex terminar/);
     expect(composerTip()).toBe('Entra na sessão como se você tivesse digitado. Enter manda; Shift+Enter quebra a linha.');
     expect(timeoutError('codex')).toBe(CODEX_TIMEOUT_ERROR);
+    expect(timeoutError()).toBe(TIMEOUT_ERROR);
+  });
+
+  it('agente externo (ZCode, dsh…): pronto com o dispositivo em contato; sem ele, a dica do reporter; sem anexos', () => {
+    const ext = (over: Partial<AgentInfo> = {}) => agent({ provider: 'external', account: 'zcode', ...over });
+    expect(composerMode(ext(), ON)).toEqual({ kind: 'ready' });
+    expect(composerMode(ext({ canMessage: undefined }), ON)).toEqual({ kind: 'hint', text: EXTERNAL_HINT });
+    expect(composerMode(ext({ status: 'working' }), ON)).toEqual({ kind: 'ready' });
+    expect(composerMode(ext(), { ...ON, enabled: false })).toEqual({ kind: 'off', text: EXTERNAL_OFF });
+    expect(composerMode(ext(), { ...ON, local: false })).toMatchObject({ kind: 'off', text: expect.stringMatching(/localhost/) });
+    expect(composerTip('external')).toMatch(/Só texto, sem anexos/);
+    expect(composerTip('external')).not.toMatch(/Cole ou arraste/);
+    // A consulta da entrega espera mais e é mais espaçada; o prazo estourado manda olhar o dispositivo.
+    expect(pollLimitMs('external')).toBe(EXTERNAL_POLL_LIMIT_MS);
+    expect(pollLimitMs('codex')).toBe(POLL_LIMIT_MS);
+    expect(pollLimitMs(undefined)).toBe(POLL_LIMIT_MS);
+    expect(pollDelay(0, 'external')).toBeLessThan(2_000);
+    expect(pollDelay(20_000, 'external')).toBe(5_000);
+    expect(pollDelay(20_000)).toBeLessThan(2_000);
+    expect(timeoutError('external')).toBe(EXTERNAL_TIMEOUT_ERROR);
     expect(timeoutError()).toBe(TIMEOUT_ERROR);
   });
 

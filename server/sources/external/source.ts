@@ -20,7 +20,7 @@
 import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import type { Activity, ActivityKind, AgentStats, AgentStatus, SourceInfo } from '../../../shared/types';
+import type { AccountUsage, Activity, ActivityKind, AgentStats, AgentStatus, SourceInfo } from '../../../shared/types';
 import { describePrompt, describeTool, maskSecrets, truncate } from '../../../shared/activity';
 import { tr } from '../../../shared/i18n';
 import type { AccountsService } from '../../accounts/service';
@@ -79,6 +79,8 @@ export type ExternalTranscriptResult = { ok: true } | { ok: false; error: string
 export interface ExternalLive {
   applyEvent(ev: ExternalEvent): ExternalApplyResult;
   appendTranscript?(t: ExternalTranscript): ExternalTranscriptResult;
+  /** Uso da conta da ferramenta (as janelas do plano), como o dispositivo dela leu: vai para o cartão do topo. */
+  applyUsage?(tool: string, usage: AccountUsage): void;
 }
 
 export const DEFAULT_TTL_MIN = 30;
@@ -366,6 +368,11 @@ export class ExternalSource implements AgentSource, ExternalLive {
     this.tools.set(ev.tool, { tool: ev.tool, label, account: known?.account ?? ev.tool });
     this.register();
     return this.tools.get(ev.tool)!;
+  }
+
+  /** Uso da conta da ferramenta (as janelas do plano), lido no dispositivo dela e mandado em POST /api/external/usage. */
+  applyUsage(tool: string, usage: AccountUsage): void {
+    this.opts.accounts.setUsage(this.toolOf({ tool: tool.toLowerCase() }).account, usage);
   }
 
   /** Registra (de novo) as contas no AccountsService, sempre na mesma ordem: os ids não mudam. */

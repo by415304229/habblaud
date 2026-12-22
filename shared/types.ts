@@ -343,6 +343,11 @@ export interface UsageWindowInfo {
   usedPercent: number;
   /** Epoch ms do reset, se o Codex informou. */
   resetsAt?: number;
+  /**
+   * Rótulo curto no lugar da duração (ex.: "MCP"), quando a janela não é uma do plano do modelo e a ferramenta
+   * externa disse o que é (POST /api/external/usage).
+   */
+  label?: string;
 }
 
 export interface AccountUsage {
@@ -357,9 +362,10 @@ export interface AccountUsage {
    * - 'statusline': capturado ao vivo e gravado em ~/.habblaud/usage/<conta>.json pelo mod do Habblaud
    *   (mod/habblaud, recomendado) ou pelo scripts/statusline-tap.mjs (campo rate_limits do statusline);
    * - 'cache': `cachedUsageUtilization` gravado pelo próprio Claude Code (atualiza quando alguém roda /usage);
-   * - 'codex': `rate_limits` dos arquivos de sessão do Codex (só se renovam enquanto alguma sessão roda).
+   * - 'codex': `rate_limits` dos arquivos de sessão do Codex (só se renovam enquanto alguma sessão roda);
+   * - 'external': as janelas que o dispositivo do agente externo leu e mandou em POST /api/external/usage.
    */
-  source: 'cache' | 'statusline' | 'codex';
+  source: 'cache' | 'statusline' | 'codex' | 'external';
   /** Quem gravou o arquivo ao vivo ('statusline'): o mod do Habblaud no Claude Code ou o tap de statusline. */
   via?: 'mod' | 'tap';
   /**

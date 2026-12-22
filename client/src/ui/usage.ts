@@ -23,6 +23,7 @@ export const SOURCE_LABEL: Record<NonNullable<AccountInfo['usage']>['source'], s
   cache: tr('cache do /usage do Claude Code'),
   statusline: tr('ao vivo (statusline do Claude Code)'),
   codex: tr('arquivos do Codex'),
+  external: tr('lido no dispositivo pelo reporter do escritório'),
 };
 
 /** Origem para mostrar: o arquivo ao vivo pode ter sido gravado pelo mod do Habblaud ou pelo tap. */
@@ -209,10 +210,15 @@ export function usageMeters(a: Pick<AccountInfo, 'usage'>, now: number): UsageMe
   const u = a.usage;
   if (!u) return [];
   if (u.windows?.length)
-    return u.windows.map((w) => ({
-      ...windowLabel(w.windowMinutes),
-      view: usageWindowView({ utilization: w.usedPercent, resetsAt: w.resetsAt }, u.fetchedAt, now, w.windowMinutes * 60_000),
-    }));
+    return u.windows.map((w) => {
+      // Com rótulo da ferramenta (ex.: "MCP"): é ele quem aparece no medidor; o nome da janela continua sendo a duração.
+      const base = windowLabel(w.windowMinutes);
+      const labels = w.label ? { ...base, long: w.label, short: w.label } : base;
+      return {
+        ...labels,
+        view: usageWindowView({ utilization: w.usedPercent, resetsAt: w.resetsAt }, u.fetchedAt, now, w.windowMinutes * 60_000),
+      };
+    });
   return [
     { ...windowLabel(300), view: usageWindowView(u.fiveHour, u.fetchedAt, now, FIVE_HOURS_MS) },
     { ...windowLabel(10080), view: usageWindowView(u.sevenDay, u.fetchedAt, now, WEEK_MS) },
@@ -411,7 +417,7 @@ export class UsageCards {
     updateAccountChip(r.chip, a);
     setStyleVar(card, '--acc', a.color);
     setText(r.name, a.name);
-    updateProviderTag(r.prov, codex ? 'codex' : 'claude', a.name);
+    updateProviderTag(r.prov, a.provider ?? 'claude', a.name);
     setText(r.email, usageSubtitle(a));
     setAttr(card, 'aria-label', tr('{0}{1}: uso do plano', [a.name, codex ? ' (Codex)' : '']));
 

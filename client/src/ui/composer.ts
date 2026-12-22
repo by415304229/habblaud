@@ -39,6 +39,7 @@ import {
   OFFLINE_ERROR,
   POLL_LIMIT_MS,
   pollDelay,
+  pollLimitMs,
   sendStatusText,
   splitPath,
   timeoutError,
@@ -218,7 +219,7 @@ export class MessageComposer {
     this.mode = mode;
     const ready = mode.kind === 'ready';
     const term = this.variant === 'terminal';
-    this.provider = agent?.provider === 'codex' ? 'codex' : 'claude';
+    this.provider = agent?.provider ?? 'claude';
 
     // Troca de agente (ou a caixa passou a valer/deixou de valer): o conteúdo vem do rascunho guardado.
     const shown = `${key}|${ready}`;
@@ -252,7 +253,8 @@ export class MessageComposer {
     setHidden(this.row, !term && !ready);
     if (this.tip) {
       setHidden(this.tip, !ready);
-      setText(this.tip, `${composerTip(this.provider)} ${ATTACH_TIP}`);
+      // Agente externo (ZCode, dsh…): sem anexos (eles ficariam no servidor, não no dispositivo do agente).
+      setText(this.tip, this.provider === 'external' ? composerTip('external') : `${composerTip(this.provider)} ${ATTACH_TIP}`);
     }
     setHidden(this.hint, term || mode.kind !== 'hint');
     setText(this.hint, mode.kind === 'hint' ? mode.text : '');
@@ -592,8 +594,9 @@ export class MessageComposer {
       if (m && (m.status !== cur.phase || m.error !== cur.error)) this.setState(agentId, { phase: m.status, id, error: m.error, at: now });
       if (m && isSettled(m.status)) return;
       const elapsed = now - since;
-      if (elapsed >= POLL_LIMIT_MS) return this.setState(agentId, { phase: 'failed', id, error: timeoutError(this.providers.get(agentId)), at: now });
-      setTimeout(() => void step(), pollDelay(elapsed));
+      const provider = this.providers.get(agentId);
+      if (elapsed >= pollLimitMs(provider)) return this.setState(agentId, { phase: 'failed', id, error: timeoutError(provider), at: now });
+      setTimeout(() => void step(), pollDelay(elapsed, provider));
     };
     setTimeout(() => void step(), pollDelay(0));
   }

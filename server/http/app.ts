@@ -6,11 +6,12 @@ import type { AccessInfo, AgentInfo, ModSummary, OfficeSnapshot, SourceInfo, Upd
 import type { AccountsService } from '../accounts/service';
 import { type CodexHookAuth, handleCodexEvent, handleCodexUsage, verifyHookCall } from '../codex/http';
 import { createProofChecker } from '../codex/key';
-import { handleExternalEvent, handleExternalTranscript } from '../external/http';
+import { handleExternalEvent, handleExternalInbox, handleExternalInboxAck, handleExternalTranscript, handleExternalUsage } from '../external/http';
 import type { DayStatsService } from '../history/daystats';
 import type { Office } from '../model/office';
 import type { CodexLive } from '../sources/codex/live';
 import type { ExternalLive } from '../sources/external/source';
+import type { MessageRegistry } from '../messages/registry';
 import type { SessionLookup } from '../sources/source';
 import { isJsonContentType, isLoopbackHost } from './guard';
 import type { RemoteFeature } from './remote';
@@ -75,6 +76,11 @@ export interface ApiDeps {
    * (server/external/http.ts). Ausente (HABBLAUD_EXTERNAL=0) = a rota responde 404. Mesma trava dos eventos do Codex.
    */
   externalLive?: ExternalLive;
+  /**
+   * Registro das mensagens (server/messages/registry.ts): a caixa de entrada dos agentes externos (POST
+   * /api/external/inbox, /ack) tira dali as mensagens que a página mandou. Ausente (mensagens desligadas) = 404.
+   */
+  messageRegistry?: MessageRegistry;
   /**
    * Chave local do hook do Codex (server/codex/key.ts): fora do Docker, ~/.habblaud/codex-hook.key; no Docker, o arquivo
    * que o docker:up monta. Sem ela, nenhuma chamada do hook vinda de fora do loopback é aceita.
@@ -155,6 +161,9 @@ function isLocalOnlyPath(path: string): boolean {
     path.startsWith('/api/host/')
   );
 }
+
+/** As rotas dos agentes externos (server/external/http.ts): todas com a mesma trava, só do próprio computador. */
+const EXTERNAL_PATHS = new Set(['/api/external/events', '/api/external/transcript', '/api/external/inbox', '/api/external/inbox/ack', '/api/external/usage']);
 
 function isMessagesPath(path: string): boolean {
   return (
@@ -530,14 +539,24 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
       }
       return true;
     }
-    if (path === '/api/external/events' || path === '/api/external/transcript') {
-      // Eventos e conversas de agentes externos: como os do Codex, só valem vindos do próprio computador.
+    if (EXTERNAL_PATHS.has(path)) {
+      // Eventos, conversas, caixa de entrada de mensagens e uso da conta dos agentes externos: como os do Codex, só
+      // valem vindos do próprio computador (no Docker é o proxy do site, com a chave, que os traz).
       if (method !== 'POST') methodNotAllowed(res, 'POST');
       else if (!trusted(req) || (!deps.inDocker && !isLoopbackAddress(req.socket.remoteAddress))) {
         sendJson(res, 403, { error: denied(req, tr('eventos de agentes externos só são aceitos pelo próprio computador (http://localhost ou http://127.0.0.1)')) });
       } else {
         const external = deps.externalLive;
-        const handled = path.endsWith('/transcript') ? handleExternalTranscript(req, res, external) : handleExternalEvent(req, res, external);
+        const handled =
+          path === '/api/external/transcript'
+            ? handleExternalTranscript(req, res, external)
+            : path === '/api/external/usage'
+              ? handleExternalUsage(req, res, external)
+              : path === '/api/external/inbox'
+                ? handleExternalInbox(req, res, deps.messageRegistry)
+                : path === '/api/external/inbox/ack'
+                  ? handleExternalInboxAck(req, res, deps.messageRegistry)
+                  : handleExternalEvent(req, res, external);
         handled.catch((err) => fail(res, err));
       }
       return true;

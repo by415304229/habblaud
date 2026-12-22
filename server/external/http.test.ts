@@ -1,7 +1,7 @@
 // Validação do corpo de POST /api/external/events e de POST /api/external/transcript.
 import { describe, expect, it } from 'vitest';
 import { HttpError } from '../http/app';
-import { parseExternalEvent, parseExternalTranscript } from './http';
+import { parseExternalEvent, parseExternalInbox, parseExternalTranscript, parseExternalUsage } from './http';
 
 function err(raw: unknown): string {
   try {
@@ -61,6 +61,53 @@ describe('parseExternalEvent', () => {
     expect(err({ tool: 'grok', session: 's', event: 'activity', kind: 'dançar' })).toMatch(/kind/);
     expect(err({ tool: 'grok', session: 's', event: 'start', title: 5 })).toMatch(/texto/);
     expect(err({ tool: 'grok', session: 'x'.repeat(201), event: 'start' })).toMatch(/200/);
+  });
+});
+
+describe('parseExternalInbox', () => {
+  it('tool, as sessões (uma ou uma lista, sem repetidas) e fetch (que é true por padrão)', () => {
+    expect(parseExternalInbox({ tool: 'ZCode', session: 'sess-1' })).toEqual({ tool: 'zcode', sessions: ['sess-1'], fetch: true });
+    expect(parseExternalInbox({ tool: 'dsh', sessions: ['s1', 's2', 's1'], fetch: false })).toEqual({ tool: 'dsh', sessions: ['s1', 's2'], fetch: false });
+    expect(() => parseExternalInbox({ tool: 'zcode' })).toThrow(/session/);
+    expect(() => parseExternalInbox({ tool: 'zcode', sessions: [] })).toThrow(/session/);
+    expect(() => parseExternalInbox({ tool: 'zcode', sessions: [42] })).toThrow(/sessions/);
+    expect(() => parseExternalInbox({ tool: 'zcode', sessions: [''] })).toThrow(/sessions/);
+    expect(() => parseExternalInbox({ tool: 'ZCode Bot', session: 's' })).toThrow(/tool/);
+    expect(() => parseExternalInbox({ tool: 'zcode', session: 's', fetch: 'sim' })).toThrow(/fetch/);
+    expect(() => parseExternalInbox(null)).toThrow(/objeto JSON/);
+  });
+});
+
+describe('parseExternalUsage', () => {
+  const err = (raw: unknown): string => {
+    try {
+      parseExternalUsage(raw);
+    } catch (e) {
+      expect(e).toBeInstanceOf(HttpError);
+      expect((e as HttpError).status).toBe(400);
+      return (e as Error).message;
+    }
+    throw new Error('esperava recusa');
+  };
+
+  it('as janelas como o cartão do topo espera; fetchedAt dado ou agora; rótulo opcional', () => {
+    const windows = [{ windowMinutes: 1440, usedPercent: 3, resetsAt: 1_800_000_000_000 }, { windowMinutes: 300, usedPercent: 0 }];
+    expect(parseExternalUsage({ tool: 'ZCode', windows, fetchedAt: 5 })).toEqual({ tool: 'zcode', usage: { source: 'external', fetchedAt: 5, windows } });
+    expect(parseExternalUsage({ tool: 'zcode', windows }).usage.fetchedAt).toBeGreaterThan(Date.now() - 5_000);
+    expect(parseExternalUsage({ tool: 'zcode', windows: [{ windowMinutes: 1440, usedPercent: 3, label: ' MCP ' }] }).usage.windows).toEqual([{ windowMinutes: 1440, usedPercent: 3, label: 'MCP' }]);
+    expect(err({ tool: 'zcode', windows: [{ windowMinutes: 1440, usedPercent: 3, label: 'MCP\ndia' }] })).toMatch(/label/);
+    expect(err({ tool: 'zcode', windows: [{ windowMinutes: 1440, usedPercent: 3, label: 'um rótulo comprido demais' }] })).toMatch(/label/);
+  });
+
+  it('recusa sem janelas, com janela incompleta ou fora dos limites', () => {
+    expect(err({ tool: 'zcode' })).toMatch(/windows/);
+    expect(err({ tool: 'zcode', windows: [] })).toMatch(/windows/);
+    expect(err({ tool: 'zcode', windows: [42] })).toMatch(/janela/);
+    expect(err({ tool: 'zcode', windows: [{ windowMinutes: 1440 }] })).toMatch(/usedPercent/);
+    expect(err({ tool: 'zcode', windows: [{ windowMinutes: 0, usedPercent: 10 }] })).toMatch(/windowMinutes/);
+    expect(err({ tool: 'zcode', windows: [{ windowMinutes: 60, usedPercent: 101 }] })).toMatch(/usedPercent/);
+    expect(err({ tool: 'zcode', windows: [{ windowMinutes: 60, usedPercent: 10 }, { windowMinutes: 61, usedPercent: 10 }, { windowMinutes: 62, usedPercent: 10 }, { windowMinutes: 63, usedPercent: 10 }, { windowMinutes: 64, usedPercent: 10 }, { windowMinutes: 65, usedPercent: 10 }, { windowMinutes: 66, usedPercent: 10 }, { windowMinutes: 67, usedPercent: 10 }, { windowMinutes: 68, usedPercent: 10 }] })).toMatch(/1 a 8/);
+    expect(err(null)).toMatch(/objeto JSON/);
   });
 });
 

@@ -128,6 +128,21 @@ describe('ExternalSource', () => {
     expect(w.agent()?.status).toBe('offline');
   });
 
+  it('uso da conta (cota do plano) mandado pelo dispositivo vai para o cartão do topo, mesmo sem sessão aberta', () => {
+    const w = setup();
+    const card = () => w.accounts.list(new Map()).find((a) => a.id === 'grok');
+    expect(card()?.usage).toBeUndefined();
+    w.source.applyUsage('Grok', { source: 'external', fetchedAt: 1_800_000_000_000, windows: [{ windowMinutes: 1440, usedPercent: 12, resetsAt: 1_800_003_600_000 }] });
+    expect(card()).toMatchObject({ provider: 'external', sessions: 0, usageStatus: 'ok', usage: { source: 'external', windows: [{ windowMinutes: 1440, usedPercent: 12 }] } });
+    // Deu problema ao guardar: propaga (a rota responde 500 e avisa no log).
+    const broken = new AccountsService({ dirs: [], home: '/home/x', env: {}, now: () => 1, onChange: () => undefined });
+    broken.setUsage = () => {
+      throw new Error('disco cheio');
+    };
+    const s = new ExternalSource({ accounts: broken, office: w.office, now: () => 1, sweep: false });
+    expect(() => s.applyUsage('grok', { source: 'external', fetchedAt: 1, windows: [{ windowMinutes: 1440, usedPercent: 1 }] })).toThrow('disco cheio');
+  });
+
   it('ferramentas diferentes viram contas diferentes; o nome exibido pode vir do evento', () => {
     const w = setup();
     w.ev({ event: 'start' });
