@@ -62,9 +62,10 @@ cd /opt/habblaud-office && sudo bash deploy/install-server.sh
 2. **网站 → 创建网站**：类型选「反向代理」，主域名 `office.by1994.top`，代理地址 `http://127.0.0.1:4748`，创建。
 3. **这个网站 → 配置 → 配置文件**：把 `deploy/generated/proxy-locations.conf` 的全部内容贴进 `server { }` 里
    （放在 `include …/proxy/*.conf;` 那一行的前面），点「保存并重载」。
-   这一段是上报器专用的两条规则：没有密钥一律 403；有密钥才改写 Host 转给主端口。
-   贴完在服务器上核对一遍：`grep -c Bearer deploy/generated/proxy-locations.conf` 要是 2，`grep -c __TOKEN__ …` 要是 0
-   ——两处占位符都必须换成真密钥（2026-12-22 第一次部署时只换成了一处，对话上传一直 403，事件上报却是好的，不容易发现）。
+   这一段是上报器专用的规则：没有密钥一律 403；有密钥才改写 Host 转给主端口。
+   贴完在服务器上核对一遍：`grep -c __TOKEN__ deploy/generated/proxy-locations.conf` 要是 0，`grep -c 'Bearer ' …` 要是 1
+   ——占位符必须换成真密钥（2026-12-22 第一次部署时模板里有两处占位符，我只换成了一处，对话上传一直 403 而事件上报是好的，
+   不容易发现；现在模板改成了整段 `/api/external/` 一个规则，密钥只出现一处）。
 4. **这个网站 → 配置 → 基本 → HTTPS**：打开「启用 HTTPS」，「签发账户」选 Let's Encrypt 那个账户（默认选的是「存量/自签证书」，
    所以证书下拉会是空的），证书会自动选中新签的这张；「访问 HTTP 自动跳转到 HTTPS」保持选中，保存。
 5. 验证（在哪台设备上都行）：
