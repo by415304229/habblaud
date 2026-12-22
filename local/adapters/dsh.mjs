@@ -23,6 +23,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { assistantTextLine, systemLine, thinkingLine, toolResultLine, toolUseLine, userLine } from '../lib/transcript.mjs';
+import { dshTokens } from '../lib/usage.mjs';
 
 const MAX_LOG_BYTES = 64 * 1024 * 1024;
 const MAX_VALUE = 200;
@@ -408,6 +409,7 @@ export function createDshAdapter({ home, tool, toolLabel, now = Date.now, presen
         activity,
         activities,
         lastError: state === 'idle' && r.log?.lastTurnEnd === 'error' ? 'turn failed' : undefined,
+        usage: dshTokens(c?.record?.rows?.tokenUsage?.val?.totals),
         transcript: lines,
       });
     }

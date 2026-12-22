@@ -157,6 +157,24 @@ describe('helpers', () => {
   });
 });
 
+describe('ExternalSource: tokens', () => {
+  it('tokensIn / tokensOut são o total acumulado que quem manda informa; nunca diminuem; ausente = zero', () => {
+    const w = setup();
+    w.ev({ event: 'start', tokensIn: 100, tokensOut: 5 });
+    expect(w.agent()?.stats).toMatchObject({ tokensIn: 100, tokensOut: 5 });
+    w.ev({ event: 'activity', tokensIn: 150, tokensOut: 9, kind: 'other', text: 'lendo' });
+    expect(w.agent()?.stats).toMatchObject({ tokensIn: 150, tokensOut: 9, toolCalls: 1 });
+    // um evento atrasado com um total menor não faz a conta voltar
+    w.ev({ event: 'idle', tokensIn: 120 });
+    expect(w.agent()?.stats).toMatchObject({ tokensIn: 150, tokensOut: 9 });
+    // um evento sem tokens (quem manda não sabe) não zera o que já tinha
+    w.ev({ event: 'prompt', text: 'de novo' });
+    expect(w.agent()?.stats).toMatchObject({ tokensIn: 150, tokensOut: 9 });
+    w.source.applyEvent({ tool: 'grok', session: 's2', cwd: CWD, event: 'start' });
+    expect(w.office.get('grok:s2')?.stats).toMatchObject({ tokensIn: 0, tokensOut: 0 });
+  });
+});
+
 describe('ExternalSource: conversa (transcript)', () => {
   it('as linhas enviadas formam o arquivo que o terminal lê; sair da sessão apaga o arquivo', () => {
     const transcriptsDir = mkdtempSync(join(tmpdir(), 'habblaud-external-'));

@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { assistantTextLine, thinkingLine, toolResultLine, toolUseLine, userLine } from '../lib/transcript.mjs';
+import { zcodeTokens } from '../lib/usage.mjs';
 
 /** 一条命令跑了多久之后提示一次（分钟） */
 const WAIT_MARKS = [1, 5, 15];
@@ -169,6 +170,12 @@ export function createZCodeAdapter({ home, now = Date.now, transcript = true }) 
       messageTools: cli.prepare(`select rowid, ${PARTS} from part where message_id = ? and json_extract(data, '$.type') = 'tool' order by rowid desc limit 8`),
       recentParts: cli.prepare(`select rowid, id, message_id, time_created, time_updated, ${PARTS}, substr(json_extract(data, '$.text'), 1, ${TEXT_READ_MAX}) as text, substr(json_extract(data, '$.state.output'), 1, ${OUTPUT_READ_MAX}) as output from part where session_id = ? and json_extract(data, '$.type') in ('text', 'reasoning', 'tool') order by rowid desc limit ?`),
     };
+    // 用量（这个会话累计的 token）。老版本的 ZCode 没有这张表：那就没有用量可报
+    try {
+      st.usage = cli.prepare('select sum(input_tokens) as input, sum(output_tokens) as output from model_usage where session_id = ?');
+    } catch {
+      st.usage = null;
+    }
     cursor = cli.prepare('select max(rowid) as m from part').get().m ?? 0;
   }
 
@@ -411,6 +418,7 @@ export function createZCodeAdapter({ home, now = Date.now, transcript = true }) 
         activity: s.running ? toActivity(s.running) : undefined,
         activities,
         lastError: s.lastError,
+        usage: st.usage ? zcodeTokens(st.usage.get(id)) : undefined,
         transcript: out,
       });
     }

@@ -55,6 +55,9 @@ export interface ExternalEvent {
   /** activity: nome de ferramenta no formato do Claude Code (Bash, Read, Edit...), descrita a partir de `input`. */
   toolName?: string;
   input?: unknown;
+  /** Tokens acumulados da sessão até agora, lidos da ferramenta por quem manda os eventos. Opcional; ausente = não sabe. */
+  tokensIn?: number;
+  tokensOut?: number;
 }
 
 export type ExternalApplyResult = { ok: true } | { ok: false; error: string };
@@ -137,6 +140,9 @@ interface SessionState {
   seq: number;
   /** Eventos `activity` recebidos (o "ferramentas usadas" do agente). */
   toolCalls: number;
+  /** Tokens acumulados informados por quem manda os eventos (só crescem). */
+  tokensIn: number;
+  tokensOut: number;
   /** Arquivo da conversa, se alguém mandou linhas (appendTranscript). */
   transcript?: string;
 }
@@ -183,7 +189,7 @@ function clearTranscripts(dir: string): void {
 
 /** Os eventos não contam tokens nem custo: só as atividades (toolCalls). */
 function statsOf(s: SessionState): AgentStats {
-  return { toolCalls: s.toolCalls, tokensIn: 0, tokensOut: 0, subagents: 0 };
+  return { toolCalls: s.toolCalls, tokensIn: s.tokensIn, tokensOut: s.tokensOut, subagents: 0 };
 }
 
 /** Atividade de um evento `activity`: a descrita pela ferramenta do Claude Code ou a montada de kind/text/detail. */
@@ -276,7 +282,7 @@ export class ExternalSource implements AgentSource, ExternalLive {
       // Fim de uma sessão que nunca entrou (ou que já saiu pelo prazo): nada a fazer.
       if (ev.event === 'end') return { ok: true };
       if (!ev.cwd) return { ok: false, error: tr('o primeiro evento de uma sessão precisa do cwd (a pasta do projeto)') };
-      s = { key, tool: tool.tool, session: ev.session, cwd: ev.cwd, status: 'idle', startedAt: now, lastAt: now, seq: 0, toolCalls: 0 };
+      s = { key, tool: tool.tool, session: ev.session, cwd: ev.cwd, status: 'idle', startedAt: now, lastAt: now, seq: 0, toolCalls: 0, tokensIn: 0, tokensOut: 0 };
       this.sessions.set(key, s);
     }
     s.lastAt = now;
@@ -299,6 +305,9 @@ export class ExternalSource implements AgentSource, ExternalLive {
     }
     if (ev.title?.trim()) s.title = truncate(maskSecrets(ev.title), 120);
     if (ev.model?.trim()) s.model = ev.model.trim();
+    // Tokens vêm como o total acumulado da sessão, repetido em cada evento: fica o maior já visto
+    if (ev.tokensIn !== undefined) s.tokensIn = Math.max(s.tokensIn, ev.tokensIn);
+    if (ev.tokensOut !== undefined) s.tokensOut = Math.max(s.tokensOut, ev.tokensOut);
 
     switch (ev.event) {
       case 'start':

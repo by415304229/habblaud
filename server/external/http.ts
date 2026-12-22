@@ -35,6 +35,14 @@ function optStr(r: Rec, key: string, max: number): string | undefined {
   return s || undefined;
 }
 
+/** Contador opcional (tokens): número inteiro, finito e não negativo. */
+function optCount(r: Record<string, unknown>, key: string): number | undefined {
+  const v = r[key];
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0) throw new HttpError(400, tr('{0} precisa ser um número inteiro não negativo', [key]));
+  return v;
+}
+
 /** Valida o corpo de POST /api/external/events. */
 export function parseExternalEvent(raw: unknown): ExternalEvent {
   const r = rec(raw);
@@ -72,6 +80,10 @@ export function parseExternalEvent(raw: unknown): ExternalEvent {
     out.toolName = toolName;
     if (r.input !== undefined) out.input = r.input;
   }
+  const tokensIn = optCount(r, 'tokensIn');
+  if (tokensIn !== undefined) out.tokensIn = tokensIn;
+  const tokensOut = optCount(r, 'tokensOut');
+  if (tokensOut !== undefined) out.tokensOut = tokensOut;
   return out;
 }
 

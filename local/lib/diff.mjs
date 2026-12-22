@@ -3,12 +3,15 @@
 // prev    上一轮之后 Habblaud 那边记得的状态（Map<key, Sent>，会被原地更新）
 // snaps   适配器这一轮给出的快照（AgentSnapshot[]）
 // 返回 ExternalEvent[]，字段见 server/sources/external/source.ts：
-//   { tool, toolLabel?, session, event, cwd?, title?, model?, text?, kind?, detail?, toolName?, input? }
+//   { tool, toolLabel?, session, event, cwd?, title?, model?, text?, kind?, detail?, toolName?, input?, tokensIn?, tokensOut? }
 
 const cut = (s, n) => {
   const t = String(s ?? '').trim();
   return t.length > n ? `${t.slice(0, n - 1)}…` : t;
 };
+
+/** 累计 token 有没有涨（上一轮还没读到数也算涨了）。 */
+const grew = (a, b) => !!a && (!b || a.tokensIn > b.tokensIn || a.tokensOut > b.tokensOut);
 
 /** 每个事件都带的基础字段：Habblaud 重启后，任何一个事件都能把小人按原样建回来。 */
 export function baseOf(s) {
@@ -19,6 +22,8 @@ export function baseOf(s) {
     cwd: s.cwd,
     title: cut(s.title, 120) || undefined,
     model: cut(s.model, 100) || undefined,
+    // 这个会话到现在的累计 token（usage = { tokensIn, tokensOut }，适配器读得到才有）
+    ...(s.usage ? { tokensIn: s.usage.tokensIn, tokensOut: s.usage.tokensOut } : {}),
   };
 }
 
@@ -57,6 +62,7 @@ function sentOf(s, lastSentAt) {
     state: s.state,
     waitingReason: s.waitingReason,
     activityKey: s.activity?.key,
+    usage: s.usage,
     lastSentAt,
   };
 }
@@ -111,6 +117,10 @@ export function diffEvents(prev, snaps, now) {
       if (s.waitingReason !== p.waitingReason) events.push({ ...base, event: 'waiting', text: cut(s.waitingReason, 46) });
     } else if (s.state === 'working' && !toldActivity && s.activity && !s.activity.error && s.activity.key !== p.activityKey) {
       events.push(activityEvent(base, s.activity));
+    }
+    // 用量涨了而别的没变：干活中的会话补一个事件把新数字带过去（闲置的等下一回合，不为刷数字打扰）
+    if (events.length === first && s.state === 'working' && grew(s.usage, p.usage)) {
+      events.push({ ...base, event: 'activity', kind: 'think', text: 'still working' });
     }
     // 只有真的发了事件才记时间：心跳按「多久没说话」算
     prev.set(s.key, sentOf(s, events.length > first ? now : p.lastSentAt));

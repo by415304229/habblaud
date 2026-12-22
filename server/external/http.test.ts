@@ -15,6 +15,14 @@ function err(raw: unknown): string {
 }
 
 describe('parseExternalEvent', () => {
+  it('tokensIn / tokensOut são opcionais e precisam ser inteiros não negativos', () => {
+    expect(parseExternalEvent({ tool: 'grok', session: 's', event: 'start', tokensIn: 10, tokensOut: 2 })).toMatchObject({ tokensIn: 10, tokensOut: 2 });
+    for (const bad of [{ tokensIn: -1 }, { tokensOut: 1.5 }, { tokensIn: 'muito' }, { tokensIn: null }]) {
+      const raw = { tool: 'grok', session: 's', event: 'start', ...bad };
+      if (bad.tokensIn === null) expect(parseExternalEvent(raw)).toEqual({ tool: 'grok', session: 's', event: 'start' });
+      else expect(() => parseExternalEvent(raw)).toThrow(HttpError);
+    }
+  });
   it('aceita o mínimo e normaliza a ferramenta', () => {
     expect(parseExternalEvent({ tool: 'Grok', session: 's1', event: 'start', cwd: '/p' })).toEqual({ tool: 'grok', session: 's1', event: 'start', cwd: '/p' });
   });
