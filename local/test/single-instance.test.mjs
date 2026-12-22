@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -7,6 +7,11 @@ import path from 'node:path';
 import { claimSingleInstance, runningInstance } from '../lib/single-instance.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const tmpDirs = [];
+after(() => {
+  for (const d of tmpDirs) fs.rmSync(d, { recursive: true, force: true });
+});
 
 async function freePort() {
   const s = net.createServer();
@@ -17,7 +22,9 @@ async function freePort() {
 }
 
 function tmpLock() {
-  return path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'office-lock-')), 'lock');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'office-lock-'));
+  tmpDirs.push(dir);
+  return path.join(dir, 'lock');
 }
 
 test('a newer instance makes the older one exit and takes its place', async () => {

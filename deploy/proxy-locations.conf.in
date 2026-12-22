@@ -1,20 +1,12 @@
 
-# ===== 办公室上报器的两个接口 =====
+# ===== 办公室上报器的接口（/api/external/ 下的全部）=====
 # 只认带了密钥的请求（没有密钥或密钥不对：403）。
 # Host 改写成 habblaud 的本机地址，它才把请求当成「本机来的」而接受——4747 端口本身不对外，
-# 所以能碰到这两条路径的只有经由本站反向代理的请求，而走到这里必须先过密钥。
+# 所以能碰到这些路径的只有经由本站反向代理的请求，而走到这里必须先过密钥。
 # 这一段由 deploy/install-server.sh 生成（deploy/generated/proxy-locations.conf），密钥已经填好。
+# 事件上报、对话上传、给设备下发待发送的消息，都在这个前缀下面。
 
-location = /api/external/events {
-    if ($http_authorization != "Bearer __TOKEN__") { return 403; }
-    proxy_pass http://127.0.0.1:4747;
-    proxy_set_header Host 127.0.0.1:4747;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_read_timeout 60s;
-    client_max_body_size 1m;
-}
-
-location = /api/external/transcript {
+location ^~ /api/external/ {
     if ($http_authorization != "Bearer __TOKEN__") { return 403; }
     proxy_pass http://127.0.0.1:4747;
     proxy_set_header Host 127.0.0.1:4747;
